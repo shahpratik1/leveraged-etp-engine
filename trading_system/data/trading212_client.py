@@ -1363,6 +1363,17 @@ class Trading212Client:
                 "current_time_utc": current_time_str,
             }
 
+        def _resolve_local_window_utc(
+            tz_name: str, open_hour: int, open_min: int, close_hour: int, close_min: int, label_prefix: str
+        ) -> Tuple[str, str, str]:
+            exchange_tz = ZoneInfo(tz_name)
+            loc_dt = now_utc.astimezone(exchange_tz)
+            o_utc = datetime.combine(loc_dt.date(), dt_time(open_hour, open_min), tzinfo=exchange_tz).astimezone(timezone.utc)
+            c_utc = datetime.combine(loc_dt.date(), dt_time(close_hour, close_min), tzinfo=exchange_tz).astimezone(timezone.utc)
+            o_str = o_utc.strftime("%H:%M")
+            c_str = c_utc.strftime("%H:%M")
+            return o_str, c_str, f"UTC ({label_prefix} {o_str}-{c_str})"
+
         # 2. Tokyo Stock Exchange (TSE) - 00:00 to 06:00 UTC
         if upper_ticker.endswith("_JP_EQ") or upper_ticker.endswith(".T") or upper_ticker in ("^N225", "N225", "NIKKEI"):
             exchange = "TSE"
@@ -1384,31 +1395,28 @@ class Trading212Client:
             close_time_str = "10:00"
             tz_label = "UTC (Mumbai 03:45-10:00)"
 
-        # 5. Paris Euronext - 08:00 to 16:30 UTC
+        # 5. Paris Euronext - 09:00 to 17:30 CET/CEST (08:00-16:30 UTC winter, 07:00-15:30 UTC summer)
         elif upper_ticker.endswith(".PA") or upper_ticker in ("^FCHI", "CAC40", "FCHI"):
             exchange = "EURONEXT"
-            exchange_tz = ZoneInfo("Europe/Paris")
-            open_time_str = "08:00"
-            close_time_str = "16:30"
-            tz_label = "UTC (Paris 08:00-16:30)"
+            open_time_str, close_time_str, tz_label = _resolve_local_window_utc(
+                "Europe/Paris", 9, 0, 17, 30, "Paris"
+            )
 
-        # 6. Borsa Italiana Milan - 08:00 to 16:30 UTC
+        # 6. Borsa Italiana Milan - 09:00 to 17:30 CET/CEST (08:00-16:30 UTC winter, 07:00-15:30 UTC summer)
         elif upper_ticker.endswith(".MI") or upper_ticker in ("FTSEMIB.MI", "FTSEMIB", "MIB"):
             exchange = "BORSA_ITALIANA"
-            exchange_tz = ZoneInfo("Europe/Rome")
-            open_time_str = "08:00"
-            close_time_str = "16:30"
-            tz_label = "UTC (Milan 08:00-16:30)"
+            open_time_str, close_time_str, tz_label = _resolve_local_window_utc(
+                "Europe/Rome", 9, 0, 17, 30, "Milan"
+            )
 
-        # 7. German Xetra / Frankfurt - 08:00 to 16:30 UTC
+        # 7. German Xetra / Frankfurt - 09:00 to 17:30 CET/CEST (08:00-16:30 UTC winter, 07:00-15:30 UTC summer)
         elif upper_ticker.endswith("D_EQ") or upper_ticker.endswith("_DE_EQ") or upper_ticker in ("^GDAXI", "DAX"):
             exchange = "XETRA"
-            exchange_tz = ZoneInfo("Europe/Berlin")
-            open_time_str = "08:00"
-            close_time_str = "16:30"
-            tz_label = "UTC (Frankfurt 08:00-16:30)"
+            open_time_str, close_time_str, tz_label = _resolve_local_window_utc(
+                "Europe/Berlin", 9, 0, 17, 30, "Frankfurt"
+            )
 
-        # 8. London Stock Exchange (LSE) ETPs & Equities - 08:00 to 16:30 UTC
+        # 8. London Stock Exchange (LSE) ETPs & Equities - 08:00 to 16:30 GMT/BST
         elif (
             upper_ticker.endswith("L_EQ")
             or upper_ticker.endswith(".L")
@@ -1421,10 +1429,9 @@ class Trading212Client:
             ))
         ):
             exchange = "LSE"
-            exchange_tz = ZoneInfo("Europe/London")
-            open_time_str = "08:00"
-            close_time_str = "16:30"
-            tz_label = "UTC (London 08:00-16:30)"
+            open_time_str, close_time_str, tz_label = _resolve_local_window_utc(
+                "Europe/London", 8, 0, 16, 30, "London"
+            )
 
         # 9. US Equities / ETFs (NYSE / NASDAQ) - 09:30 to 16:00 EST/EDT
         elif upper_ticker.endswith("_US_EQ") or upper_ticker in (
@@ -1433,23 +1440,16 @@ class Trading212Client:
             "CPER", "BNO", "USO", "TLT", "ASML",
         ):
             exchange = "US"
-            exchange_tz = ZoneInfo("America/New_York")
-            open_local = dt_time(9, 30)
-            close_local = dt_time(16, 0)
-            loc_dt = now_utc.astimezone(exchange_tz)
-            open_dt_utc = datetime.combine(loc_dt.date(), open_local, tzinfo=exchange_tz).astimezone(timezone.utc)
-            close_dt_utc = datetime.combine(loc_dt.date(), close_local, tzinfo=exchange_tz).astimezone(timezone.utc)
-            open_time_str = open_dt_utc.strftime("%H:%M")
-            close_time_str = close_dt_utc.strftime("%H:%M")
-            tz_label = f"UTC (New York {open_time_str}-{close_time_str})"
+            open_time_str, close_time_str, tz_label = _resolve_local_window_utc(
+                "America/New_York", 9, 30, 16, 0, "New York"
+            )
 
         # 10. Default to LSE session for European leveraged universe instruments
         else:
             exchange = "LSE_DEFAULT"
-            exchange_tz = ZoneInfo("Europe/London")
-            open_time_str = "08:00"
-            close_time_str = "16:30"
-            tz_label = "UTC (08:00-16:30)"
+            open_time_str, close_time_str, tz_label = _resolve_local_window_utc(
+                "Europe/London", 8, 0, 16, 30, "London Default"
+            )
 
         # Check open status using UTC session hours
         current_time_utc = now_utc.time()

@@ -193,8 +193,8 @@ class TestMarketRunnerWorkflowFixes(unittest.TestCase):
                 set -euo pipefail
                 TEST_INPUT_DURATION={inp_dur!r}
                 date() {{
-                  if [ "${{1:-}}" = "-u" ] && [ "${{2:-}}" = "+%H" ]; then echo {hour!r};
-                  elif [ "${{1:-}}" = "-u" ] && [ "${{2:-}}" = "+%M" ]; then echo {minute!r};
+                  if [ "${{1:-}}" = "+%H" ] || ([ "${{1:-}}" = "-u" ] && [ "${{2:-}}" = "+%H" ]); then echo {hour!r};
+                  elif [ "${{1:-}}" = "+%M" ] || ([ "${{1:-}}" = "-u" ] && [ "${{2:-}}" = "+%M" ]); then echo {minute!r};
                   else command date "$@"; fi
                 }}
                 {snippet}
@@ -210,6 +210,42 @@ class TestMarketRunnerWorkflowFixes(unittest.TestCase):
                 proc.stdout,
                 msg=f"Failed case ({hour}:{minute}, input={inp_dur}): {proc.stdout}",
             )
+
+        # Verify Cloudflare Worker London-time cron gating covers winter GMT and summer BST
+        cron_js = (REPO_ROOT / "cloudflare-cron" / "src" / "index.js").read_text(encoding="utf-8")
+        self.assertIn('timeZone: "Europe/London"', cron_js)
+        self.assertIn('londonTime !== "07:55" && londonTime !== "12:25"', cron_js)
+        wrangler_text = (REPO_ROOT / "cloudflare-cron" / "wrangler.json").read_text(encoding="utf-8")
+        self.assertIn('"55 6,7 * * MON-FRI"', wrangler_text)
+        self.assertIn('"25 11,12 * * MON-FRI"', wrangler_text)
+
+        node_script = textwrap.dedent("""\
+            import fs from 'node:fs';
+            import assert from 'node:assert/strict';
+            const src = fs.readFileSync(process.argv[1], 'utf8');
+            const modUrl = 'data:text/javascript;base64,' + Buffer.from(src).toString('base64');
+            const { default: worker } = await import(modUrl);
+            const calls = [];
+            globalThis.fetch = async (url, opts) => { calls.push({ url, opts }); return { status: 204 }; };
+            const env = { GITHUB_PAT: 'test-token' };
+            // Winter GMT: 06:55 UTC skipped, 07:55 UTC dispatched, 11:25 UTC skipped, 12:25 UTC dispatched
+            await worker.scheduled({ scheduledTime: Date.parse('2026-12-09T06:55:00Z') }, env);
+            await worker.scheduled({ scheduledTime: Date.parse('2026-12-09T07:55:00Z') }, env);
+            await worker.scheduled({ scheduledTime: Date.parse('2026-12-09T11:25:00Z') }, env);
+            await worker.scheduled({ scheduledTime: Date.parse('2026-12-09T12:25:00Z') }, env);
+            // Summer BST: 06:55 UTC dispatched (07:55 BST), 07:55 UTC skipped, 11:25 UTC dispatched (12:25 BST), 12:25 UTC skipped
+            await worker.scheduled({ scheduledTime: Date.parse('2026-07-15T06:55:00Z') }, env);
+            await worker.scheduled({ scheduledTime: Date.parse('2026-07-15T07:55:00Z') }, env);
+            await worker.scheduled({ scheduledTime: Date.parse('2026-07-15T11:25:00Z') }, env);
+            await worker.scheduled({ scheduledTime: Date.parse('2026-07-15T12:25:00Z') }, env);
+            assert.equal(calls.length, 4);
+        """)
+        subprocess.run(
+            ["node", "--input-type=module", "-e", node_script, str(REPO_ROOT / "cloudflare-cron" / "src" / "index.js")],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
 
     def test_step10_state_sync_succeeds_even_after_morning_concurrent_push(self):
         mr_text = MARKET_RUNNER_YML.read_text(encoding="utf-8")

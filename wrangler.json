@@ -4,8 +4,8 @@
   "compatibility_date": "2024-09-23",
   "triggers": {
     "crons": [
-      "55 7 * * MON-FRI",
-      "25 12 * * MON-FRI"
+      "55 6,7 * * MON-FRI",
+      "25 11,12 * * MON-FRI"
     ]
   }
 }

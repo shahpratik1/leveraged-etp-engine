@@ -119,12 +119,12 @@ class TestWorldwideThematicExpansion(unittest.TestCase):
         self.assertEqual(pair_asml.underlying_symbol, "ASML")
 
     def test_market_session_resolution_across_exchanges(self):
-        """Verify get_market_session_info returns correct exchange and session hours."""
+        """Verify get_market_session_info returns correct exchange and DST-aware session hours."""
         wed_tokyo_open = datetime(2026, 10, 14, 2, 0, tzinfo=timezone.utc)
         wed_seoul_open = datetime(2026, 10, 14, 3, 0, tzinfo=timezone.utc)
         wed_mumbai_open = datetime(2026, 10, 14, 5, 0, tzinfo=timezone.utc)
-        wed_paris_open = datetime(2026, 10, 14, 9, 0, tzinfo=timezone.utc)
-        wed_milan_open = datetime(2026, 10, 14, 9, 0, tzinfo=timezone.utc)
+        wed_summer_eu_open = datetime(2026, 10, 14, 9, 0, tzinfo=timezone.utc)
+        wed_winter_eu_open = datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc)
 
         # Tokyo
         info_tse = Trading212Client.get_market_session_info("^N225", now_utc=wed_tokyo_open)
@@ -147,19 +147,26 @@ class TestWorldwideThematicExpansion(unittest.TestCase):
         self.assertEqual(info_nse["open_time_utc"], "03:45")
         self.assertEqual(info_nse["close_time_utc"], "10:00")
 
-        # Paris
-        info_euronext = Trading212Client.get_market_session_info("^FCHI", now_utc=wed_paris_open)
-        self.assertEqual(info_euronext["exchange"], "EURONEXT")
-        self.assertTrue(info_euronext["is_open"])
-        self.assertEqual(info_euronext["open_time_utc"], "08:00")
-        self.assertEqual(info_euronext["close_time_utc"], "16:30")
+        # Paris & Milan in Winter CET (08:00-16:30 UTC)
+        info_euronext_w = Trading212Client.get_market_session_info("^FCHI", now_utc=wed_winter_eu_open)
+        self.assertEqual(info_euronext_w["exchange"], "EURONEXT")
+        self.assertTrue(info_euronext_w["is_open"])
+        self.assertEqual(info_euronext_w["open_time_utc"], "08:00")
+        self.assertEqual(info_euronext_w["close_time_utc"], "16:30")
 
-        # Milan
-        info_mib = Trading212Client.get_market_session_info("FTSEMIB.MI", now_utc=wed_milan_open)
-        self.assertEqual(info_mib["exchange"], "BORSA_ITALIANA")
-        self.assertTrue(info_mib["is_open"])
-        self.assertEqual(info_mib["open_time_utc"], "08:00")
-        self.assertEqual(info_mib["close_time_utc"], "16:30")
+        info_mib_w = Trading212Client.get_market_session_info("FTSEMIB.MI", now_utc=wed_winter_eu_open)
+        self.assertEqual(info_mib_w["exchange"], "BORSA_ITALIANA")
+        self.assertTrue(info_mib_w["is_open"])
+        self.assertEqual(info_mib_w["open_time_utc"], "08:00")
+        self.assertEqual(info_mib_w["close_time_utc"], "16:30")
+
+        # Paris, Milan, Xetra & LSE in Summer BST/CEST (07:00-15:30 UTC)
+        info_euronext_s = Trading212Client.get_market_session_info("^FCHI", now_utc=wed_summer_eu_open)
+        self.assertEqual(info_euronext_s["open_time_utc"], "07:00")
+        self.assertEqual(info_euronext_s["close_time_utc"], "15:30")
+        info_lse_s = Trading212Client.get_market_session_info("QQQ3l_EQ", now_utc=wed_summer_eu_open)
+        self.assertEqual(info_lse_s["open_time_utc"], "07:00")
+        self.assertEqual(info_lse_s["close_time_utc"], "15:30")
 
         # Crypto (24/7)
         sat_crypto = datetime(2026, 10, 17, 12, 0, tzinfo=timezone.utc)

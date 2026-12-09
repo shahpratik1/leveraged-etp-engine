@@ -2,16 +2,31 @@
  * Cloudflare Worker Cron Dispatcher for Trading 212 Market Runner.
  *
  * Automatically triggers the GitHub Actions workflow at:
- * - 07:55 UTC (08:55 CET) - 5 minutes before London market open
- * - 12:25 UTC (13:25 CET) - Afternoon session
+ * - 07:55 Europe/London (07:55 UTC GMT winter / 06:55 UTC BST summer) - 5m before LSE/EU open
+ * - 12:25 Europe/London (12:25 UTC GMT winter / 11:25 UTC BST summer) - Afternoon session
  *
  * Dispatches directly to GitHub API (workflow_dispatch) so it runs
  * instantly with high priority (no GitHub cron queue delays or drops).
  */
 
+function getLondonHHMM(timestampMs) {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/London",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(timestampMs || Date.now()));
+}
+
 export default {
   // Triggered automatically by Cloudflare Edge Cron
   async scheduled(event, env, ctx) {
+    const londonTime = getLondonHHMM(event?.scheduledTime);
+    if (londonTime !== "07:55" && londonTime !== "12:25") {
+      console.log(`⏭️ Skipping non-target UTC cron firing (Europe/London time=${londonTime}).`);
+      return;
+    }
+
     const url = "https://api.github.com/repos/shahpratik1/leveraged-etp-engine/actions/workflows/market_runner.yml/dispatches";
 
     if (!env.GITHUB_PAT) {
@@ -75,7 +90,7 @@ export default {
 
     return new Response(
       "⚡ Cloudflare Market Runner Cron Dispatcher is online and healthy.\n" +
-      "Active Cron Schedule: 07:55 UTC and 12:25 UTC (Mon-Fri)\n" +
+      "Active Cron Schedule: 07:55 and 12:25 Europe/London (Mon-Fri)\n" +
       "To trigger manually, visit /trigger",
       { headers: { "Content-Type": "text/plain; charset=utf-8" } }
     );

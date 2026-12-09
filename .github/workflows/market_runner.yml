@@ -2,7 +2,7 @@ name: Trading 212 Market Hours Live Runner
 
 on:
   # Automated triggers are driven exclusively by Cloudflare Worker Cron Triggers
-  # (07:55 UTC and 12:25 UTC Mon-Fri via https://leveraged-etp-engine.11shahpratik.workers.dev/)
+  # (07:55 & 12:25 Europe/London Mon-Fri via https://leveraged-etp-engine.11shahpratik.workers.dev/)
   workflow_dispatch:
     inputs:
       strategy:
@@ -22,7 +22,7 @@ on:
           - 'false'
           - 'true'
       duration_minutes:
-        description: 'Duration in minutes to run the engine (defaults to 270 or remaining market minutes until 12:20 UTC morning / 16:35 UTC afternoon)'
+        description: 'Duration in minutes to run the engine (defaults to 270 or remaining market minutes until 12:20 morning / 16:35 afternoon Europe/London)'
         required: false
         default: '270'
         type: string
@@ -48,18 +48,18 @@ jobs:
       - name: 🛡️ Pre-Flight Market Hours Check
         id: market_check
         run: |
-          DOW=$(date -u +%u) # 1=Monday ... 7=Sunday
-          HOUR=$(date -u +%H)
-          MINUTE=$(date -u +%M)
+          DOW=$(TZ=Europe/London date +%u) # 1=Monday ... 7=Sunday
+          HOUR=$(TZ=Europe/London date +%H)
+          MINUTE=$(TZ=Europe/London date +%M)
           CURRENT_MINS=$(( 10#$HOUR * 60 + 10#$MINUTE ))
 
-          echo "Evaluated UTC time: $(date -u +'%Y-%m-%d %H:%M UTC') (Day of week: $DOW)"
+          echo "Evaluated London time: $(TZ=Europe/London date +'%Y-%m-%d %H:%M %Z') | UTC: $(date -u +'%H:%M UTC') (Day of week: $DOW)"
           if [ "$DOW" -gt 5 ]; then
-            echo "ℹ️ Weekend execution (DOW: $DOW). European markets (LSE) are CLOSED."
+            echo "ℹ️ Weekend execution (DOW: $DOW). European markets (LSE/Xetra/Euronext) are CLOSED."
           elif [ "$CURRENT_MINS" -lt 470 ] || [ "$CURRENT_MINS" -gt 995 ]; then
-            echo "ℹ️ Execution outside regular trading hours (08:00 - 16:30 UTC / 09:00 - 17:30 CET)."
+            echo "ℹ️ Execution outside regular LSE/EU ETP trading hours (08:00 - 16:30 Europe/London)."
           else
-            echo "✅ LSE Market is OPEN (08:00 - 16:30 UTC / 09:00 - 17:30 CET)."
+            echo "✅ LSE/EU Market is OPEN (08:00 - 16:30 Europe/London)."
           fi
           echo "should_run=true" >> "$GITHUB_OUTPUT"
 
@@ -264,15 +264,16 @@ jobs:
           INPUT_DURATION="${{ inputs.duration_minutes }}"
           
           # If no custom duration is provided or default '270' is used (e.g. from Cloudflare Worker cron),
-          # dynamically calculate remaining market minutes until the session cutoff:
-          # - Morning session (< 12:20 UTC / 740m): cap at 12:20 UTC so state pushes before 12:25 UTC afternoon cron.
-          # - Afternoon session (>= 12:20 UTC): cap at 16:35 UTC / 995m (LSE close + 5m buffer).
+          # divide the 8.5h (510m) LSE/EU trading day cleanly within GitHub Actions' 360m job limit
+          # using Europe/London time (08:00-16:30 London = 08:00-16:30 UTC GMT / 07:00-15:30 UTC BST):
+          # - Morning session (< 12:20 Europe/London / 740m): cap at 12:20 London so state pushes cleanly before 12:25 afternoon cron.
+          # - Afternoon session (>= 12:20 Europe/London): cap at 16:35 London / 995m (LSE/EU close + 5m close buffer).
           if [ -z "$INPUT_DURATION" ] || [ "$INPUT_DURATION" = "270" ]; then
-            HOUR=$(date -u +%H)
-            MINUTE=$(date -u +%M)
+            HOUR=$(TZ=Europe/London date +%H)
+            MINUTE=$(TZ=Europe/London date +%M)
             CURRENT_MINS=$(( 10#$HOUR * 60 + 10#$MINUTE ))
-            MORNING_CLOSE_MINS=740 # 12:20 UTC (finish & sync cleanly before 12:25 UTC afternoon cron)
-            MARKET_CLOSE_MINS=995  # 16:35 UTC (LSE close + 5m buffer)
+            MORNING_CLOSE_MINS=740 # 12:20 Europe/London (finish & sync cleanly before 12:25 afternoon cron)
+            MARKET_CLOSE_MINS=995  # 16:35 Europe/London (LSE/EU close + 5m buffer)
 
             if [ "$CURRENT_MINS" -ge 470 ] && [ "$CURRENT_MINS" -lt "$MORNING_CLOSE_MINS" ]; then
               REMAINING_MINS=$(( MORNING_CLOSE_MINS - CURRENT_MINS ))
@@ -281,7 +282,7 @@ jobs:
               else
                 DURATION="270"
               fi
-              echo "⏱️ Dynamically calculated morning session duration: ${DURATION}m (Morning window closes at 12:20 UTC)"
+              echo "⏱️ Dynamically calculated morning session duration: ${DURATION}m (Morning window closes at 12:20 Europe/London)"
             elif [ "$CURRENT_MINS" -ge "$MORNING_CLOSE_MINS" ] && [ "$CURRENT_MINS" -le "$MARKET_CLOSE_MINS" ]; then
               REMAINING_MINS=$(( MARKET_CLOSE_MINS - CURRENT_MINS ))
               if [ "$REMAINING_MINS" -lt 270 ]; then
@@ -289,7 +290,7 @@ jobs:
               else
                 DURATION="270"
               fi
-              echo "⏱️ Dynamically calculated afternoon session duration: ${DURATION}m (Market closes at 16:35 UTC / 17:35 CET)"
+              echo "⏱️ Dynamically calculated afternoon session duration: ${DURATION}m (LSE/EU market closes at 16:30 Europe/London + 5m buffer)"
             else
               DURATION="270"
               echo "⏱️ Outside regular market hours: defaulting session duration to ${DURATION}m"
@@ -399,11 +400,21 @@ jobs:
           }
           trap cleanup_state_backup EXIT
 
+          STATE_FILES="active_trades.json trades.jsonl notifications.jsonl"
           HAS_STATE=0
-          if [ -f active_trades.json ] && ! git diff --quiet -- active_trades.json; then
-            cp active_trades.json "$STATE_BACKUP_DIR/active_trades.json"
-            HAS_STATE=1
-          fi
+          for f in $STATE_FILES; do
+            if [ -f "$f" ]; then
+              if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+                if ! git diff --quiet -- "$f"; then
+                  cp "$f" "$STATE_BACKUP_DIR/$f"
+                  HAS_STATE=1
+                fi
+              elif [ -s "$f" ]; then
+                cp "$f" "$STATE_BACKUP_DIR/$f"
+                HAS_STATE=1
+              fi
+            fi
+          done
 
           if [ "$HAS_STATE" -eq 0 ]; then
             echo "ℹ️ No changes in active trades or logs to persist."
@@ -416,15 +427,19 @@ jobs:
           while [ "$ATTEMPT" -le "$MAX_RETRIES" ]; do
             echo "🔄 Syncing active trades state to origin/$CURRENT_BRANCH (attempt ${ATTEMPT}/${MAX_RETRIES})..."
             if git fetch --depth=1 origin "$CURRENT_BRANCH" \
-              && git reset --hard FETCH_HEAD \
-              && cp "$STATE_BACKUP_DIR/active_trades.json" active_trades.json \
-              && git add active_trades.json; then
+              && git reset --hard FETCH_HEAD; then
+              for f in $STATE_FILES; do
+                if [ -f "$STATE_BACKUP_DIR/$f" ]; then
+                  cp "$STATE_BACKUP_DIR/$f" "$f"
+                  git add -f "$f"
+                fi
+              done
               if git diff --staged --quiet; then
                 echo "ℹ️ Active trades state already matches origin/$CURRENT_BRANCH."
                 SYNCED=1
                 break
               fi
-              git commit -m "chore(state): persist active trades from market runner [skip ci]"
+              git commit -m "chore(state): persist active trades and order logs from market runner [skip ci]"
               if git push origin "$CURRENT_BRANCH"; then
                 echo "✅ Successfully synced active trades and logs back to $CURRENT_BRANCH."
                 SYNCED=1
