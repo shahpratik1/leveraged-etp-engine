@@ -23,7 +23,6 @@ export default {
   async scheduled(event, env, ctx) {
     const londonTime = getLondonHHMM(event?.scheduledTime);
     if (londonTime !== "07:55" && londonTime !== "12:25") {
-      console.log(`⏭️ Skipping non-target UTC cron firing (Europe/London time=${londonTime}).`);
       return;
     }
 
@@ -48,9 +47,7 @@ export default {
         }),
       });
 
-      if (response.status === 204) {
-        console.log(`✅ [${new Date().toISOString()}] Successfully triggered GitHub Actions market_runner.yml via workflow_dispatch!`);
-      } else {
+      if (response.status !== 204) {
         const errorText = await response.text();
         console.error(`❌ Failed to trigger workflow (HTTP ${response.status}): ${errorText}`);
       }
