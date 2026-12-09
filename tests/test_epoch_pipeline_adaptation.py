@@ -217,6 +217,10 @@ class TestStrategyEpochAdaptation(unittest.TestCase):
             strategy = DirectionalTrendStrategy()
             screener = LayaScreener()
 
+            snap0 = bus.commit_patch(
+                {"ACTIVE_STRATEGY": "vwap"},
+                expected_epoch_id=bus.active_epoch_id,
+            )
             snap1 = bus.add_dynamic_parameter(
                 {
                     "key": "MAX_RSI3_ENTRY",
@@ -232,7 +236,7 @@ class TestStrategyEpochAdaptation(unittest.TestCase):
                         "on_missing": "reject",
                     },
                 },
-                expected_epoch_id=bus.active_epoch_id,
+                expected_epoch_id=snap0.config_epoch_id,
             )
 
             overbought = _bullish_metrics(rsi3=84.0)
@@ -302,7 +306,10 @@ class TestScreenerAndFunnelReport(unittest.TestCase):
             bus = _make_bus(tmpdir)
             screener = LayaScreener()
             fallback = TechnicalFallbackScreener()
-            snap1 = bus.active_snapshot()
+            snap1 = bus.commit_patch(
+                {"ACTIVE_STRATEGY": "vwap"},
+                expected_epoch_id=bus.active_epoch_id,
+            )
 
             # Regime shifts dynamically under snapshot thresholds
             borderline_regime = _bullish_metrics(adx=26.0, realized_vol=0.55, atr_spike_ratio=1.2)
@@ -345,7 +352,10 @@ class TestScreenerAndFunnelReport(unittest.TestCase):
     def test_cycle_funnel_report_and_offline_simulation(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             bus = _make_bus(tmpdir)
-            snap1 = bus.active_snapshot()
+            snap1 = bus.commit_patch(
+                {"ACTIVE_STRATEGY": "vwap"},
+                expected_epoch_id=bus.active_epoch_id,
+            )
 
             universe = {
                 "NVDA": {
@@ -441,6 +451,7 @@ class TestRiskManagerDirectEpochAdaptation(unittest.TestCase):
             bus = _make_bus(tmpdir)
             rm = RiskManager()
             snap1 = bus.active_snapshot()
+
             metrics = _bullish_metrics(adx=21.0)
             with patch("trading_system.data.trading212_client.MarketDataProvider.get_quote", return_value={"price": 25.0, "currency": "EUR"}):
                 card1 = rm.generate_decision_card(
@@ -687,7 +698,7 @@ class TestStrategyImprovementAndBacktestEpoch(unittest.TestCase):
             }
             audit1 = agent.record_cycle_yield(0, low_adx_universe, config_snapshot=snap1)
             self.assertIsInstance(audit1, ImprovementAudit)
-            self.assertEqual(audit1.active_strategy, "vwap")
+            self.assertEqual(audit1.active_strategy, "ml_alpha")
             self.assertEqual(audit1.config_epoch_id, snap1.config_epoch_id)
 
             agent.record_cycle_yield(0, low_adx_universe, config_snapshot=snap1)
@@ -720,7 +731,7 @@ class TestStrategyImprovementAndBacktestEpoch(unittest.TestCase):
                 config_snapshot=snap1,
             )
             self.assertEqual(sim_res["symbol"], "QQQ")
-            self.assertEqual(sim_res["strategy"], "vwap")
+            self.assertEqual(sim_res["strategy"], "ml_alpha")
             self.assertIn("candidate_win_rate", sim_res)
 
     def test_backtest_engine_directional_trend_uses_wilder_adx_and_snapshot(self):

@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from trading_system.screener.laya_screener import ScreenerResult, TechnicalFallbackScreener
+from trading_system.strategies.registry import StrategyRegistry
 from trading_system.execution.position_monitor import PositionMonitor, TrackedPosition
 
 
@@ -13,7 +14,9 @@ class TestTechnicalFallbackScreener(unittest.TestCase):
     """Test suite for pure-indicator TechnicalFallbackScreener."""
 
     def setUp(self) -> None:
-        self.screener = TechnicalFallbackScreener(top_n=5, min_adx=20.0)
+        self.screener = TechnicalFallbackScreener(
+            top_n=5, min_adx=20.0, strategy=StrategyRegistry.get("vwap")
+        )
 
     def test_bullish_signal_generation(self) -> None:
         """Bullish signal is triggered when price holds above session VWAP with confirmed trend."""

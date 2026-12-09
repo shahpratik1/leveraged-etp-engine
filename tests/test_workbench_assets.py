@@ -156,6 +156,8 @@ class TestWorkbenchAssetsStatic(unittest.TestCase):
         for m in markers:
             self.assertIn(m, self.js_text, f"Missing Mission Control marker {m!r} in workbench.js")
 
+        self.assertIn('"ml_alpha"', self.js_text, "Missing 'ml_alpha' strategy option in workbench.js")
+        self.assertIn("ML Alpha Engine", self.js_text, "Missing 'ML Alpha Engine' label in workbench.js")
         self.assertIn('"vwap"', self.js_text, "Missing 'vwap' strategy option in workbench.js")
         self.assertIn("VWAP Session Trend", self.js_text, "Missing 'VWAP Session Trend' label in workbench.js")
 

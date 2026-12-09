@@ -58,7 +58,7 @@ class ImprovementAudit:
     regime: str = "NORMAL"  # "LOW_VOL_CHOP", "NORMAL", "HIGH_VOL_TREND", "CRISIS"
     recommendations: List[str] = field(default_factory=list)
     action_taken: Optional[str] = None
-    active_strategy: str = "vwap"
+    active_strategy: str = "ml_alpha"
     config_epoch_id: Optional[str] = None
     parameter_recommendations: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -173,7 +173,7 @@ class StrategyImprovementAgent:
         now_str = datetime.now(timezone.utc).isoformat()
         source: Any = config_snapshot if config_snapshot is not None else settings
         epoch_id = read_config_value(config_snapshot, "config_epoch_id", None) if config_snapshot is not None else None
-        active_strategy = str(read_config_value(source, "ACTIVE_STRATEGY", "vwap"))
+        active_strategy = str(read_config_value(source, "ACTIVE_STRATEGY", "ml_alpha"))
         current_min_adx = float(read_config_value(source, "MIN_ADX_TREND", 18.0))
         current_max_cat = float(read_config_value(source, "SCREENER_MAX_CATALYST_RISK", 0.25))
 
@@ -339,11 +339,11 @@ class StrategyImprovementAgent:
             from trading_system.strategies.registry import StrategyRegistry
 
             source: Any = config_snapshot if config_snapshot is not None else settings
-            active_strat = str(read_config_value(source, "ACTIVE_STRATEGY", "vwap"))
+            active_strat = str(read_config_value(source, "ACTIVE_STRATEGY", "ml_alpha"))
             try:
                 strategy = StrategyRegistry.get(active_strat)
             except Exception:
-                strategy = StrategyRegistry.get("vwap")
+                strategy = StrategyRegistry.get("ml_alpha")
             min_adx = float(
                 candidate_adx_threshold
                 if candidate_adx_threshold is not None
@@ -390,14 +390,16 @@ class StrategyImprovementAgent:
             if active_strat == "vwap":
                 from trading_system.strategies.vwap import VWAPStrategy
                 strategy = VWAPStrategy(max_catalyst_risk=max_cat_risk)
+            elif active_strat == "directional_trend":
+                from trading_system.strategies.directional_trend import DirectionalTrendStrategy
+                strategy = DirectionalTrendStrategy(
+                    min_adx_trend=min_adx, max_catalyst_risk=max_cat_risk
+                )
             else:
                 try:
-                    from trading_system.strategies.directional_trend import DirectionalTrendStrategy
-                    strategy = DirectionalTrendStrategy(
-                        min_adx_trend=min_adx, max_catalyst_risk=max_cat_risk
-                    )
-                except Exception:
                     strategy = StrategyRegistry.get(active_strat)
+                except Exception:
+                    strategy = StrategyRegistry.get("ml_alpha")
 
             actionable_bars = 0
             latest_dir = "NEUTRAL"
@@ -414,6 +416,13 @@ class StrategyImprovementAgent:
                 )
                 bar_metrics = {
                     "close": curr_c,
+                    "open": float(candles[idx].get("open", curr_c)),
+                    "high": float(highs[idx]),
+                    "low": float(lows[idx]),
+                    "volume": float(volumes[idx]),
+                    "date": candles[idx].get("date", ""),
+                    "bars": candles[: idx + 1],
+                    "candles": candles[: idx + 1],
                     "vwap": curr_vwap,
                     "vwap_dist_pct": vwap_dist,
                     "sma200": sma200[idx] if sma200[idx] is not None else 0.0,

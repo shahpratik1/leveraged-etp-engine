@@ -1904,7 +1904,7 @@ class Orchestrator:
         metrics = candidate.metrics
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         direction = "LONG" if candidate.bias == "bullish" else "SHORT"
-        strategy_type = getattr(candidate, "strategy_type", getattr(snap, "ACTIVE_STRATEGY", "vwap"))
+        strategy_type = getattr(candidate, "strategy_type", getattr(snap, "ACTIVE_STRATEGY", "ml_alpha"))
         if getattr(candidate, "strategy_signal", None) is not None:
             metrics["strategy_signal"] = candidate.strategy_signal
         if not getattr(candidate, "config_epoch_id", None):
@@ -2457,7 +2457,7 @@ class Orchestrator:
             "metrics": metrics,
             "debate_outcome": debate_stub,
             "account_equity": account_equity,
-            "strategy_type": getattr(cand, "strategy_type", getattr(target_snap, "ACTIVE_STRATEGY", "vwap")),
+            "strategy_type": getattr(cand, "strategy_type", getattr(target_snap, "ACTIVE_STRATEGY", "ml_alpha")),
             "leverage": int(getattr(card, "leverage", 3) or 3),
         }
         if self._supports_kwarg(gen_fn, "config_snapshot"):
@@ -2795,8 +2795,8 @@ class Orchestrator:
             return []
 
         # Step 3: Strategy Screen (Screening under cycle_snapshot)
-        active_strat = getattr(cycle_snapshot, "ACTIVE_STRATEGY", "vwap")
-        strat_desc = "VWAP session trend rules" if active_strat == "vwap" else f"{active_strat} momentum rules"
+        active_strat = getattr(cycle_snapshot, "ACTIVE_STRATEGY", "ml_alpha")
+        strat_desc = "ML Alpha ONNX rules" if active_strat == "ml_alpha" else ("VWAP session trend rules" if active_strat == "vwap" else f"{active_strat} momentum rules")
         self._broadcast_pipeline_progress(
             3, "Strategy Screen", f"Screening universe indicators against {strat_desc}.",
             cycle_id=self._current_cycle_id
@@ -3374,13 +3374,13 @@ def main() -> None:
         "--strategy",
         type=str,
         choices=["vwap", "ml_alpha"],
-        default=getattr(settings, "ACTIVE_STRATEGY", "vwap"),
-        help="Pluggable trading strategy to execute (default: vwap)",
+        default=getattr(settings, "ACTIVE_STRATEGY", "ml_alpha"),
+        help="Pluggable trading strategy to execute (default: ml_alpha)",
     )
     parser.add_argument("--backtest", action="store_true", help="Run historical strategy backtest simulator and benchmark report")
     parser.add_argument("--backtest-symbol", type=str, default="QQQ", help="Underlying asset symbol to backtest (default: QQQ)")
     parser.add_argument("--backtest-period", type=str, default="1y", help="Historical backtest period (default: 1y)")
-    parser.add_argument("--backtest-strategy", type=str, choices=["vwap", "ml_alpha", "both", "all"], default="vwap", help="Strategy filter to backtest (default: vwap)")
+    parser.add_argument("--backtest-strategy", type=str, choices=["vwap", "ml_alpha", "both", "all"], default="ml_alpha", help="Strategy filter to backtest (default: ml_alpha)")
     args = parser.parse_args()
 
     if getattr(args, "strategy", None):

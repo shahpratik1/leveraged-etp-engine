@@ -26,9 +26,10 @@ on:
       strategy_filter:
         description: 'Strategy filter for backtest'
         required: false
-        default: 'vwap'
+        default: 'ml_alpha'
         type: choice
         options:
+          - 'ml_alpha'
           - 'vwap'
           - 'both'
           - 'all'

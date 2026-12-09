@@ -415,7 +415,7 @@ def run_in_memory_backtest(
     period: str = "1y",
     cost_bps: float = 45.0,
     universe: Optional[Any] = None,
-    strategy_filter: str = "vwap",
+    strategy_filter: str = "ml_alpha",
 ) -> List[TradeRecord]:
     """Execute backtest in-memory and return normalized TradeRecord list."""
     try:
@@ -1027,8 +1027,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--strategy-filter",
         type=str,
-        default="vwap",
-        help="Strategy filter for in-memory backtest (vwap, both, all, etc.)",
+        default="ml_alpha",
+        help="Strategy filter for in-memory backtest (ml_alpha, vwap, both, all, etc.)",
     )
     parser.add_argument(
         "--cost-bps",

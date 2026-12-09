@@ -175,6 +175,43 @@ def _diversify_by_category(
         return results[:top_n]
 
 
+def _resolve_registered_strategy(strategy_name: Optional[str] = None) -> tuple[str, BaseStrategy]:
+    """Instantiate the configured strategy, falling back to ml_alpha on lookup error."""
+    from trading_system.strategies.registry import StrategyRegistry
+
+    active_name = strategy_name or getattr(settings, "ACTIVE_STRATEGY", "ml_alpha")
+    try:
+        return active_name, StrategyRegistry.get(active_name)
+    except Exception as exc:
+        logger.warning(
+            "Failed to initialize strategy '%s' (%s), falling back to ml_alpha",
+            active_name,
+            exc,
+        )
+        return active_name, StrategyRegistry.get("ml_alpha")
+
+
+def _resolve_epoch_strategy(
+    explicit: bool,
+    current_strategy: BaseStrategy,
+    init_name: str,
+    desired_name: str,
+) -> BaseStrategy:
+    """Resolve snapshot strategy for current epoch without clobbering explicit instances or mocks."""
+    if (
+        not explicit
+        and desired_name != getattr(current_strategy, "name", desired_name)
+        and desired_name != init_name
+    ):
+        try:
+            from trading_system.strategies.registry import StrategyRegistry
+
+            return StrategyRegistry.get(desired_name)
+        except Exception:
+            pass
+    return current_strategy
+
+
 def _append_unique_rejection(
     rejections: List[Dict[str, Any]], entry: Dict[str, Any]
 ) -> None:
@@ -238,7 +275,7 @@ class ScreenerResult:
     setup_confidence: float = 0.85
     catalyst_risk: float = 0.0
     overall_confidence: float = 0.85
-    strategy_type: str = "vwap"
+    strategy_type: str = "ml_alpha"
     metrics: Dict[str, Any] = field(default_factory=dict)
     state_document: str = ""
     market_regime: str = "TRENDING_BREAKOUT"
@@ -350,19 +387,7 @@ class LayaScreener:
         self.last_passed_results: List[ScreenerResult] = []
 
         # Resolve active pluggable trading strategy
-        from trading_system.strategies.registry import StrategyRegistry
-
-        active_name = strategy_name or getattr(settings, "ACTIVE_STRATEGY", "vwap")
-        self._init_strategy_name = active_name
-        try:
-            self.strategy = StrategyRegistry.get(active_name)
-        except Exception as exc:
-            logger.warning(
-                "Failed to initialize strategy '%s' (%s), falling back to vwap",
-                active_name,
-                exc,
-            )
-            self.strategy = StrategyRegistry.get("vwap")
+        self._init_strategy_name, self.strategy = _resolve_registered_strategy(strategy_name)
 
         # ----- Laya question bank -----
         self.questions: Dict[str, Dict[str, Any]] = {
@@ -445,19 +470,12 @@ class LayaScreener:
 
     def _active_strategy(self, params: Dict[str, Any]) -> BaseStrategy:
         """Resolve strategy object for current epoch without clobbering injected mocks."""
-        desired = params["active_strategy"]
-        if (
-            not self._explicit_strategy_name
-            and desired != getattr(self.strategy, "name", desired)
-            and desired != self._init_strategy_name
-        ):
-            try:
-                from trading_system.strategies.registry import StrategyRegistry
-
-                return StrategyRegistry.get(desired)
-            except Exception:
-                pass
-        return self.strategy
+        return _resolve_epoch_strategy(
+            bool(self._explicit_strategy_name),
+            self.strategy,
+            self._init_strategy_name,
+            str(params["active_strategy"]),
+        )
 
     # ------------------------------------------------------------------
     # Market Regime Classifier
@@ -855,6 +873,7 @@ class TechnicalFallbackScreener:
     ) -> None:
         self._explicit_top_n = top_n is not None
         self._explicit_min_adx = min_adx is not None
+        self._explicit_strategy = strategy is not None
         self.top_n = (
             int(top_n)
             if top_n is not None
@@ -867,13 +886,18 @@ class TechnicalFallbackScreener:
         )
         if strategy is not None:
             self.strategy = strategy
+            self._init_strategy_name = getattr(strategy, "name", "ml_alpha")
         else:
-            from trading_system.strategies.registry import StrategyRegistry
-            active_name = getattr(settings, "ACTIVE_STRATEGY", "vwap")
-            try:
-                self.strategy = StrategyRegistry.get(active_name)
-            except Exception:
-                self.strategy = StrategyRegistry.get("vwap")
+            self._init_strategy_name, self.strategy = _resolve_registered_strategy()
+
+    def _active_strategy(self, params: Dict[str, Any]) -> BaseStrategy:
+        """Return explicit strategy or dynamically resolved snapshot ACTIVE_STRATEGY."""
+        return _resolve_epoch_strategy(
+            self._explicit_strategy,
+            self.strategy,
+            self._init_strategy_name,
+            str(params.get("active_strategy") or self._init_strategy_name or "ml_alpha"),
+        )
 
     def _resolve_params(
         self, config_snapshot: Optional[ConfigSnapshot] = None
@@ -891,6 +915,9 @@ class TechnicalFallbackScreener:
                 "max_catalyst_risk": float(
                     read_config_value(config_snapshot, "SCREENER_MAX_CATALYST_RISK", 0.25)
                 ),
+                "active_strategy": str(
+                    read_config_value(config_snapshot, "ACTIVE_STRATEGY", self._init_strategy_name)
+                ),
             }
         return {
             "config_epoch_id": None,
@@ -903,6 +930,7 @@ class TechnicalFallbackScreener:
             "max_per_category": int(getattr(settings, "SCREENER_MAX_PER_CATEGORY", 2)),
             "min_setup_score": None,
             "max_catalyst_risk": None,
+            "active_strategy": self._init_strategy_name,
         }
 
     def evaluate_candidate(
@@ -958,7 +986,7 @@ class TechnicalFallbackScreener:
 
         try:
             sig = _call_strategy_evaluate(
-                self.strategy, ticker, m, config_snapshot=config_snapshot
+                self._active_strategy(params), ticker, m, config_snapshot=config_snapshot
             )
             if not sig.is_actionable or sig.direction == "NEUTRAL":
                 return None
@@ -1275,11 +1303,11 @@ def simulate_screener_gate_impact(
     from trading_system.strategies.registry import StrategyRegistry
 
     sanitized_universe = extract_compact_indicators(compact_universe_indicators)
-    active_strat = str(read_config_value(snapshot, "ACTIVE_STRATEGY", "vwap"))
+    active_strat = str(read_config_value(snapshot, "ACTIVE_STRATEGY", "ml_alpha"))
     try:
         strategy = StrategyRegistry.get(active_strat)
     except Exception:
-        strategy = StrategyRegistry.get("vwap")
+        strategy = StrategyRegistry.get("ml_alpha")
     epoch_id = read_config_value(snapshot, "config_epoch_id", None)
 
     min_setup_score = str(read_config_value(snapshot, "SCREENER_MIN_SETUP_SCORE", "favorable")).lower()

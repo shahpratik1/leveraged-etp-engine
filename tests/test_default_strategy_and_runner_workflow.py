@@ -1,0 +1,294 @@
+import importlib.util
+import json
+import os
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from trading_system.agents.risk_manager import DecisionCard, RiskManager
+from trading_system.agents.strategy_improvement_agent import (
+    ImprovementAudit,
+    StrategyImprovementAgent,
+)
+from trading_system.config import Settings
+from trading_system.config_bus import ConfigBus, ConfigSnapshot
+from trading_system.config_schema import SCHEMA_BY_KEY
+from trading_system.screener.laya_screener import (
+    LayaScreener,
+    ScreenerResult,
+    TechnicalFallbackScreener,
+)
+from trading_system.strategies.registry import StrategyRegistry
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MARKET_RUNNER_YML = REPO_ROOT / ".github" / "workflows" / "market_runner.yml"
+STRATEGY_DIAG_YML = REPO_ROOT / ".github" / "workflows" / "strategy_diagnostics.yml"
+
+
+def _extract_step_run_block(workflow_text: str, step_name_substr: str) -> str:
+    """Extract the unindented `run: |` shell body for a named workflow step."""
+    lines = workflow_text.splitlines()
+    for idx, line in enumerate(lines):
+        if step_name_substr in line and line.strip().startswith("- name:"):
+            # Search forward inside this step for `run: |`
+            j = idx + 1
+            while j < len(lines):
+                cur = lines[j]
+                if cur.strip().startswith("- name:"):
+                    break
+                if cur.strip() == "run: |":
+                    run_indent = len(cur) - len(cur.lstrip(" "))
+                    body_indent = None
+                    body_lines = []
+                    k = j + 1
+                    while k < len(lines):
+                        bline = lines[k]
+                        if not bline.strip():
+                            body_lines.append("")
+                            k += 1
+                            continue
+                        cur_indent = len(bline) - len(bline.lstrip(" "))
+                        if cur_indent <= run_indent:
+                            break
+                        if body_indent is None:
+                            body_indent = cur_indent
+                        body_lines.append(bline[body_indent:])
+                        k += 1
+                    return "\n".join(body_lines)
+                j += 1
+    raise AssertionError(f"Could not find run block for step matching {step_name_substr!r}")
+
+
+class TestDefaultMLAlphaStrategy(unittest.TestCase):
+    def test_runtime_config_and_schema_default_to_ml_alpha(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ACTIVE_STRATEGY", None)
+            self.assertEqual(Settings().ACTIVE_STRATEGY, "ml_alpha")
+        self.assertEqual(ConfigSnapshot().ACTIVE_STRATEGY, "ml_alpha")
+
+        schema = SCHEMA_BY_KEY["ACTIVE_STRATEGY"]
+        self.assertEqual(schema.default, "ml_alpha")
+        self.assertIn("ml_alpha", schema.allowed_values)
+        self.assertIn("vwap", schema.allowed_values)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bus = ConfigBus(
+                data_dir=tmpdir,
+                env_file=os.path.join(tmpdir, ".env.nonexistent"),
+                ignore_process_env=True,
+            )
+            self.assertEqual(bus.active_snapshot().ACTIVE_STRATEGY, "ml_alpha")
+
+    def test_screener_risk_and_agent_defaults_use_ml_alpha(self):
+        self.assertEqual(ScreenerResult(ticker="QQQ").strategy_type, "ml_alpha")
+        self.assertEqual(
+            ImprovementAudit(
+                timestamp="2026-12-07T00:00:00Z",
+                consecutive_zero_cycles=0,
+                health_status="HEALTHY",
+            ).active_strategy,
+            "ml_alpha",
+        )
+
+        with patch("trading_system.config.settings.ACTIVE_STRATEGY", "ml_alpha"):
+            screener = LayaScreener()
+            fallback = TechnicalFallbackScreener()
+            self.assertEqual(screener.strategy.name, "ml_alpha")
+            self.assertEqual(fallback.strategy.name, "ml_alpha")
+
+            rm = RiskManager()
+            with patch(
+                "trading_system.data.trading212_client.MarketDataProvider.get_quote",
+                return_value={"price": 25.0, "currency": "EUR"},
+            ):
+                card = rm.generate_decision_card(
+                    ticker="QQQ",
+                    trading212_ticker="QQQ3l_EQ",
+                    direction="LONG",
+                    metrics={"close": 450.0, "atr": 9.0, "adx": 24.0, "realized_vol": 0.2},
+                    account_equity=10000.0,
+                )
+            self.assertEqual(card.strategy_type, "ml_alpha")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            agent = StrategyImprovementAgent(audit_history_path=Path(tmpdir) / "audits.jsonl")
+            self.assertEqual(StrategyRegistry.get("ml_alpha").name, "ml_alpha")
+            # Ensure verify_parameter_adaptation resolves ml_alpha instead of falling back to directional_trend
+            candles = []
+            price = 100.0
+            for i in range(60):
+                candles.append({
+                    "date": f"2026-01-{(i % 28) + 1:02d}",
+                    "open": price,
+                    "high": price + 1.0,
+                    "low": price - 0.5,
+                    "close": price + 0.4,
+                    "volume": 1_000_000.0,
+                })
+                price += 0.4
+            sim = agent.verify_parameter_adaptation(
+                symbol="QQQ",
+                candidate_candles=candles,
+                config_snapshot=ConfigSnapshot(),
+            )
+            self.assertEqual(sim["strategy"], "ml_alpha")
+
+
+class TestMarketRunnerWorkflowFixes(unittest.TestCase):
+    def test_workflows_configure_ml_alpha_and_concurrency(self):
+        mr_text = MARKET_RUNNER_YML.read_text(encoding="utf-8")
+        sd_text = STRATEGY_DIAG_YML.read_text(encoding="utf-8")
+
+        self.assertIn("default: 'ml_alpha'", mr_text)
+        self.assertIn("inputs.strategy || 'ml_alpha'", mr_text)
+        self.assertIn('os.environ.get("STRATEGY_CHOICE", "ml_alpha")', mr_text)
+        self.assertIn("cancel-in-progress: false", mr_text)
+
+        self.assertIn("default: 'ml_alpha'", sd_text)
+        self.assertIn("- 'ml_alpha'", sd_text)
+
+        if importlib.util.find_spec("yaml") is not None:
+            import yaml
+
+            mr_doc = yaml.safe_load(mr_text)
+            self.assertEqual(mr_doc["concurrency"]["cancel-in-progress"], False)
+            self.assertEqual(
+                mr_doc[True]["workflow_dispatch"]["inputs"]["strategy"]["default"],
+                "ml_alpha",
+            )
+            sd_doc = yaml.safe_load(sd_text)
+            strat_input = sd_doc[True]["workflow_dispatch"]["inputs"]["strategy_filter"]
+            self.assertEqual(strat_input["default"], "ml_alpha")
+            self.assertIn("ml_alpha", strat_input["options"])
+
+    def test_dynamic_session_duration_caps_morning_before_afternoon_cron(self):
+        mr_text = MARKET_RUNNER_YML.read_text(encoding="utf-8")
+        step_body = _extract_step_run_block(
+            mr_text, "Execute Quantitative Leveraged Trading Engine"
+        )
+        # Extract the duration calculation block up to STRATEGY_CHOICE assignment
+        duration_lines = []
+        for line in step_body.splitlines():
+            if line.strip().startswith("STRATEGY_CHOICE="):
+                break
+            duration_lines.append(
+                line.replace("${{ inputs.duration_minutes }}", "${TEST_INPUT_DURATION:-270}")
+            )
+        snippet = "\n".join(duration_lines) + '\necho "DURATION=${DURATION}"\n'
+
+        cases = [
+            ("07", "56", "270", "264"),  # Morning start -> stops at 12:20 UTC before 12:25 cron
+            ("12", "10", "270", "10"),   # Late morning -> stops at 12:20 UTC
+            ("12", "20", "270", "255"),  # At boundary 12:20 UTC -> remaining until 16:35 UTC is 255m
+            ("12", "25", "270", "250"),  # Afternoon cron -> stops at 16:35 UTC
+            ("14", "00", "60", "60"),    # Explicit custom manual duration honored
+        ]
+
+        for hour, minute, inp_dur, expected in cases:
+            script = textwrap.dedent(f"""\
+                set -euo pipefail
+                TEST_INPUT_DURATION={inp_dur!r}
+                date() {{
+                  if [ "${{1:-}}" = "-u" ] && [ "${{2:-}}" = "+%H" ]; then echo {hour!r};
+                  elif [ "${{1:-}}" = "-u" ] && [ "${{2:-}}" = "+%M" ]; then echo {minute!r};
+                  else command date "$@"; fi
+                }}
+                {snippet}
+            """)
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                f"DURATION={expected}",
+                proc.stdout,
+                msg=f"Failed case ({hour}:{minute}, input={inp_dur}): {proc.stdout}",
+            )
+
+    def test_step10_state_sync_succeeds_even_after_morning_concurrent_push(self):
+        mr_text = MARKET_RUNNER_YML.read_text(encoding="utf-8")
+        sync_body = _extract_step_run_block(
+            mr_text, "Synchronize Active Trades State to Repository"
+        ).replace("${{ github.ref_name }}", "main")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bare = tmp / "origin.git"
+            morning = tmp / "morning"
+            afternoon = tmp / "afternoon"
+
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+            subprocess.run(["git", "clone", str(bare), str(morning)], check=True, capture_output=True)
+            for repo_path in (morning,):
+                subprocess.run(["git", "-C", str(repo_path), "config", "user.email", "test@example.com"], check=True)
+                subprocess.run(["git", "-C", str(repo_path), "config", "user.name", "Test User"], check=True)
+
+            (morning / "active_trades.json").write_text('{"state": "initial"}\n', encoding="utf-8")
+            (morning / "README.md").write_text("v1\n", encoding="utf-8")
+            (morning / "data").mkdir()
+            (morning / "data" / ".dashboard_token").write_text("secret", encoding="utf-8")
+            subprocess.run(["git", "-C", str(morning), "add", "active_trades.json", "README.md"], check=True)
+            subprocess.run(["git", "-C", str(morning), "commit", "-m", "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(morning), "push", "-u", "origin", "main"], check=True, capture_output=True)
+
+            # Afternoon shallow-checks out BEFORE morning pushes new state & code commit (mirrors actions/checkout fetch-depth: 1)
+            subprocess.run(["git", "clone", "--depth=1", f"file://{bare}", str(afternoon)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(afternoon), "config", "--unset-all", "remote.origin.fetch"], check=False, capture_output=True)
+            (afternoon / "data").mkdir(exist_ok=True)
+            (afternoon / "data" / ".dashboard_token").write_text("secret", encoding="utf-8")
+
+            # Morning completes and pushes updated active_trades.json + another commit while afternoon runs
+            (morning / "active_trades.json").write_text('{"state": "morning_opened_trade"}\n', encoding="utf-8")
+            (morning / "README.md").write_text("v2\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(morning), "add", "active_trades.json", "README.md"], check=True)
+            subprocess.run(["git", "-C", str(morning), "commit", "-m", "morning push"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(morning), "push", "origin", "main"], check=True, capture_output=True)
+
+            # Afternoon finishes and modifies active_trades.json locally on top of stale checkout
+            (afternoon / "active_trades.json").write_text('{"state": "afternoon_updated_trade"}\n', encoding="utf-8")
+
+            proc = subprocess.run(
+                ["bash", "-e", "-c", sync_body],
+                cwd=str(afternoon),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"Sync script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+            self.assertIn("Successfully synced", proc.stdout)
+            self.assertFalse((afternoon / "data" / ".dashboard_token").exists())
+
+            # Verify remote received afternoon's authoritative state AND kept morning's README.md change
+            verify_clone = tmp / "verify"
+            subprocess.run(["git", "clone", str(bare), str(verify_clone)], check=True, capture_output=True)
+            self.assertEqual(
+                json.loads((verify_clone / "active_trades.json").read_text(encoding="utf-8")),
+                {"state": "afternoon_updated_trade"},
+            )
+            self.assertEqual((verify_clone / "README.md").read_text(encoding="utf-8"), "v2\n")
+
+            # Running sync again with no active_trades.json diff exits cleanly with no new commit
+            before_sha = subprocess.check_output(
+                ["git", "-C", str(afternoon), "rev-parse", "HEAD"], text=True
+            ).strip()
+            proc_noop = subprocess.run(
+                ["bash", "-e", "-c", sync_body],
+                cwd=str(afternoon),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_noop.returncode, 0)
+            self.assertIn("No changes", proc_noop.stdout)
+            after_sha = subprocess.check_output(
+                ["git", "-C", str(afternoon), "rev-parse", "HEAD"], text=True
+            ).strip()
+            self.assertEqual(before_sha, after_sha)
+
+
+if __name__ == "__main__":
+    unittest.main()
