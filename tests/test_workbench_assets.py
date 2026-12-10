@@ -312,7 +312,7 @@ function makeSampleInitialData(overrides = {}) {
   return Object.assign({}, base, overrides);
 }
 
-function createMockEnv({ protocol = "http:", hash = "#monitor", initialData = makeSampleInitialData(), fetchHandler = null } = {}) {
+function createMockEnv({ protocol = "http:", hostname = "localhost", hash = "#monitor", initialData = makeSampleInitialData(), fetchHandler = null } = {}) {
   const fetchCalls = [];
   const sseInstances = [];
   const intervals = [];
@@ -614,7 +614,7 @@ function createMockEnv({ protocol = "http:", hash = "#monitor", initialData = ma
   }
 
   const winListeners = {};
-  const location = { protocol, hash };
+  const location = { protocol, hostname, hash };
   const win = {
     location,
     sessionStorage,
@@ -1281,6 +1281,51 @@ async function runAll() {
     assert.strictEqual(drawer.hidden, false, "Diff drawer revealed in Advanced Mode");
 
     env.api.destroyWorkbench();
+  }
+
+  // 12. GitHub Pages static_host / .github.io read-only mode & ./data.json refresh
+  {
+    let dataJsonCalls = 0;
+    const env = createMockEnv({
+      protocol: "https:",
+      hostname: "shahpratik1.github.io",
+      initialData: makeSampleInitialData({
+        controller_attached: false,
+        static_host: true,
+        read_only_reason: "GitHub Pages static monitor (read-only).",
+      }),
+      fetchHandler: async (url) => {
+        if (url.startsWith("./data.json")) {
+          dataJsonCalls += 1;
+          return {
+            status: 200,
+            body: makeSampleInitialData({
+              controller_attached: false,
+              static_host: true,
+              current_equity: 10990,
+            }),
+          };
+        }
+        throw new Error(`Unexpected fetch URL in static Pages mode: ${url}`);
+      },
+    });
+    assert.strictEqual(env.sseInstances.length, 0, "GitHub Pages mode must never open /stream EventSource");
+    const ro = env.doc.getElementById("readonly-banner");
+    assert.strictEqual(ro.hidden, false);
+    assert.ok(ro.textContent.includes("GitHub Pages"));
+    assert.strictEqual(env.doc.getElementById("panic-flatten-btn").disabled, true);
+    assert.strictEqual(env.doc.getElementById("refresh-btn").disabled, false);
+    assert.ok(env.doc.getElementById("header-sse-health").textContent.includes("GitHub Pages"));
+
+    const staticInterval = env.intervals.find((i) => i.ms === 60000 && !i.cleared);
+    assert.ok(staticInterval, "GitHub Pages mode must schedule 60s ./data.json auto-refresh");
+
+    await env.api.fetchCatchUpData(true);
+    assert.strictEqual(dataJsonCalls, 1);
+    assert.ok(env.doc.getElementById("equity-val-current").textContent.includes("10,990") || env.doc.getElementById("equity-val-current").textContent.includes("10990"));
+
+    env.api.destroyWorkbench();
+    assert.strictEqual(staticInterval.cleared, true, "destroyWorkbench must clear static refresh timer");
   }
 }
 

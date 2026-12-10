@@ -1390,6 +1390,79 @@ def _render_dashboard_html_string(data: Mapping[str, Any]) -> str:
 """
 
 
+def build_static_snapshot_data(
+    raw_data: Optional[Mapping[str, Any]] = None,
+    read_only_reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return a sanitized read-only snapshot suitable for static GitHub Pages hosting."""
+    base = (
+        dict(raw_data)
+        if raw_data is not None
+        else build_dashboard_data(force=True, orchestrator=None)
+    )
+    sanitized = _sanitize_mapping(base)
+    sanitized["controller_attached"] = False
+    sanitized["static_host"] = True
+    sanitized["read_only_reason"] = (
+        read_only_reason
+        or "GitHub Pages static monitor (read-only). Refreshes automatically from Market Runner."
+    )
+    broker_status = dict(sanitized.get("broker_status") or {})
+    broker_status["runner_status"] = "GITHUB PAGES (READ-ONLY)"
+    sanitized["broker_status"] = broker_status
+    return sanitized
+
+
+def _atomic_write_text_file(target: Path, content: str) -> None:
+    """Write text atomically to *target* with 0644 permissions."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(target.resolve().parent),
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = tmp_file.name
+            tmp_file.write(content)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+def export_static_github_pages_site(
+    output_dir: str,
+    raw_data: Optional[Mapping[str, Any]] = None,
+    read_only_reason: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Write static GitHub Pages bundle (index.html, data.json, .nojekyll) into *output_dir*."""
+    out_dir = Path(output_dir)
+    payload = build_static_snapshot_data(
+        raw_data=raw_data, read_only_reason=read_only_reason
+    )
+    html_content = _render_dashboard_html_string(payload)
+    json_content = json.dumps(payload, allow_nan=False, separators=(",", ":"))
+
+    index_path = out_dir / "index.html"
+    data_path = out_dir / "data.json"
+    nojekyll_path = out_dir / ".nojekyll"
+    _atomic_write_text_file(index_path, html_content)
+    _atomic_write_text_file(data_path, json_content)
+    _atomic_write_text_file(nojekyll_path, "")
+    return str(index_path), str(data_path)
+
+
 def generate_html_dashboard(
     output_path: str = "signals_dashboard.html",
     orchestrator: Optional[Any] = None,
@@ -1398,32 +1471,7 @@ def generate_html_dashboard(
     """Render self-hosted dashboard HTML atomically using packaged styles.css and workbench.js."""
     data = build_dashboard_data(force=True, client=client, orchestrator=orchestrator)
     html_content = _render_dashboard_html_string(data)
-
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Optional[str] = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(out.resolve().parent),
-            prefix=f".{out.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp_file:
-            tmp_path = tmp_file.name
-            tmp_file.write(html_content)
-            tmp_file.flush()
-            os.fsync(tmp_file.fileno())
-        os.chmod(tmp_path, 0o644)
-        os.replace(tmp_path, out)
-    except Exception:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-        raise
+    _atomic_write_text_file(Path(output_path), html_content)
 
     try:
         SSEBroadcaster.get_instance().broadcast("dashboard_update", data)
@@ -2593,12 +2641,24 @@ def main() -> None:
         default=None,
         help="Optional path to the persistent dashboard token file",
     )
+    parser.add_argument(
+        "--export-pages-dir",
+        type=str,
+        default=None,
+        help="Export a static read-only GitHub Pages bundle (index.html, data.json, .nojekyll) to this directory",
+    )
     args = parser.parse_args()
 
     auth_mgr = DashboardAuthManager(token_file=args.token_file)
     if args.print_token:
         auth_mgr.print_token()
         return
+
+    if args.export_pages_dir:
+        index_p, data_p = export_static_github_pages_site(args.export_pages_dir)
+        print(f"Static GitHub Pages bundle exported: {index_p} & {data_p}")
+        if args.generate_only:
+            return
 
     html_path = generate_html_dashboard(args.output)
     print(f"Dashboard generated: {os.path.abspath(html_path)}")

@@ -180,6 +180,7 @@
       lastHeartbeatAt: Date.now(),
     },
     uiTimer: null,
+    staticRefreshTimer: null,
     hashChangeHandler: null,
     activeModal: null, // { close, onEscape }
     pendingRetryAction: null,
@@ -195,6 +196,16 @@
       return Boolean(win && win.location && win.location.protocol === "file:");
     } catch (_) {
       return false;
+    }
+  }
+
+  function isStaticSiteMode() {
+    const win = getWin();
+    try {
+      const host = (win && win.location && String(win.location.hostname || "")) || "";
+      return Boolean((state.data && state.data.static_host) || /\.github\.io$/i.test(host));
+    } catch (_) {
+      return Boolean(state.data && state.data.static_host);
     }
   }
 
@@ -238,7 +249,7 @@
   }
 
   function isReadOnlyMode() {
-    return isFileProtocol() || !isControllerAttached();
+    return isFileProtocol() || isStaticSiteMode() || !isControllerAttached();
   }
 
   function isSystemHalted() {
@@ -645,11 +656,15 @@
     const opts = options || {};
     const method = opts.method || "GET";
 
-    if (isFileProtocol()) {
+    if (isFileProtocol() || isStaticSiteMode()) {
       return {
         ok: false,
         status: 0,
-        data: { error: "Offline file:// viewer is strictly read-only." },
+        data: {
+          error: isFileProtocol()
+            ? "Offline file:// viewer is strictly read-only."
+            : "GitHub Pages static monitor is strictly read-only.",
+        },
       };
     }
 
@@ -709,8 +724,13 @@
   }
 
   function openAuthModal(initialNotice) {
-    if (isFileProtocol()) {
-      showToast("Offline file:// viewer cannot authenticate.", "error");
+    if (isFileProtocol() || isStaticSiteMode()) {
+      showToast(
+        isFileProtocol()
+          ? "Offline file:// viewer cannot authenticate."
+          : "GitHub Pages static monitor is read-only.",
+        "error"
+      );
       return;
     }
     if (!isControllerAttached()) {
@@ -844,8 +864,8 @@
   }
 
   function openQuickSettingsDrawer() {
-    if (isFileProtocol()) {
-      showToast("Offline file:// viewer cannot modify settings.", "warn");
+    if (isFileProtocol() || isStaticSiteMode()) {
+      showToast("Read-only monitor cannot modify settings.", "warn");
       return;
     }
     const currentValues = getActiveConfigValues();
@@ -2470,6 +2490,17 @@
             "Viewing static embedded snapshot. Network streaming, live refresh, and configuration or panic mutations are disabled."
           )
         );
+      } else if (isStaticSiteMode()) {
+        roEl.hidden = false;
+        roEl.className = "wb-banner wb-banner--warn";
+        roEl.appendChild(
+          el(
+            "div",
+            { className: "wb-banner-body" },
+            el("span", { className: "wb-banner-title", text: "Read-Only GitHub Pages Monitor" }),
+            state.data.read_only_reason || "Static monitor auto-refreshes snapshots published by GitHub Actions; interactive panic/config mutations are disabled."
+          )
+        );
       } else if (!isControllerAttached()) {
         roEl.hidden = false;
         roEl.className = "wb-banner wb-banner--warn";
@@ -2730,6 +2761,9 @@
     if (isFileProtocol()) return "SSE: Offline (file://)";
     const now = Date.now();
     const snapAge = Math.max(0, Math.floor((now - state.sse.lastSnapshotAt) / 1000));
+    if (isStaticSiteMode()) {
+      return `Snapshot ${snapAge}s ago | GitHub Pages (Auto-Refresh)`;
+    }
     const hbAge = Math.max(0, Math.floor((now - state.sse.lastHeartbeatAt) / 1000));
     if (hbAge > HEARTBEAT_STALE_MS / 1000) {
       return `Last Snapshot ${snapAge}s | Heartbeat Stale (>25s)`;
@@ -2741,12 +2775,12 @@
     const doc = getDoc();
     const badge = doc && doc.getElementById("header-sse-health");
     const now = Date.now();
-    const isStale = !isFileProtocol() && (now - state.sse.lastHeartbeatAt) > HEARTBEAT_STALE_MS;
+    const isStale = !isFileProtocol() && !isStaticSiteMode() && (now - state.sse.lastHeartbeatAt) > HEARTBEAT_STALE_MS;
     if (badge) {
       badge.className = isStale ? "wb-badge wb-badge--rose wb-mono" : "wb-badge wb-mono";
       badge.textContent = formatSseHealthText();
     }
-    if (!isFileProtocol() && state.sse.status === "connected" && (now - state.sse.lastHeartbeatAt) > HEARTBEAT_STALE_MS * 2) {
+    if (!isFileProtocol() && !isStaticSiteMode() && state.sse.status === "connected" && (now - state.sse.lastHeartbeatAt) > HEARTBEAT_STALE_MS * 2) {
       state.sse.hasDisconnected = true;
       state.sse.status = "reconnecting";
       connectSSE();
@@ -4857,6 +4891,23 @@
     const doc = getDoc();
     const btn = isManual && doc ? doc.getElementById("refresh-btn") : null;
     if (btn) btn.textContent = "Syncing...";
+    if (isStaticSiteMode()) {
+      try {
+        const resp = await fetch(`./data.json?_t=${Date.now()}`, { cache: "no-store" });
+        if (resp && resp.ok) {
+          const payload = await resp.json();
+          if (payload && typeof payload === "object") {
+            state.sse.lastSnapshotAt = Date.now();
+            state.sse.lastHeartbeatAt = Date.now();
+            applySnapshotData(payload);
+          }
+        }
+      } catch (_) {
+        // ignore transient static JSON fetch failures
+      }
+      if (btn) btn.textContent = "Refresh Now";
+      return;
+    }
     const res = await apiRequest(`/api/data?_t=${Date.now()}`, { method: "GET" });
     if (res.ok && res.data) {
       state.sse.lastSnapshotAt = Date.now();
@@ -4870,6 +4921,16 @@
     if (state.sse.reconnectTimer) {
       clearTimeout(state.sse.reconnectTimer);
       state.sse.reconnectTimer = null;
+    }
+    if (isStaticSiteMode()) {
+      state.sse.status = "static";
+      updateSseHealthBadge();
+      if (!state.staticRefreshTimer) {
+        state.staticRefreshTimer = setInterval(() => {
+          fetchCatchUpData(false);
+        }, 60000);
+      }
+      return;
     }
     if (isFileProtocol() || typeof EventSource === "undefined") {
       state.sse.status = "offline";
@@ -5172,6 +5233,10 @@
     if (state.uiTimer) {
       clearInterval(state.uiTimer);
       state.uiTimer = null;
+    }
+    if (state.staticRefreshTimer) {
+      clearInterval(state.staticRefreshTimer);
+      state.staticRefreshTimer = null;
     }
     if (state.sse.reconnectTimer) {
       clearTimeout(state.sse.reconnectTimer);

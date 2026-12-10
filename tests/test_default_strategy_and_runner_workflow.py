@@ -145,7 +145,8 @@ class TestMarketRunnerWorkflowFixes(unittest.TestCase):
 
         self.assertIn("default: 'ml_alpha'", mr_text)
         self.assertIn("inputs.strategy || 'ml_alpha'", mr_text)
-        self.assertIn('os.environ.get("STRATEGY_CHOICE", "ml_alpha")', mr_text)
+        pub_text = (REPO_ROOT / "scripts" / "publish_gh_pages.py").read_text(encoding="utf-8")
+        self.assertIn('os.environ.get("STRATEGY_CHOICE", "ml_alpha")', pub_text)
         self.assertIn("cancel-in-progress: false", mr_text)
 
         self.assertIn("default: 'ml_alpha'", sd_text)
@@ -250,7 +251,7 @@ class TestMarketRunnerWorkflowFixes(unittest.TestCase):
     def test_step10_state_sync_succeeds_even_after_morning_concurrent_push(self):
         mr_text = MARKET_RUNNER_YML.read_text(encoding="utf-8")
         sync_body = _extract_step_run_block(
-            mr_text, "Synchronize Active Trades State to Repository"
+            mr_text, "Synchronize Active Trades State"
         ).replace("${{ github.ref_name }}", "main")
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -324,6 +325,88 @@ class TestMarketRunnerWorkflowFixes(unittest.TestCase):
                 ["git", "-C", str(afternoon), "rev-parse", "HEAD"], text=True
             ).strip()
             self.assertEqual(before_sha, after_sha)
+
+
+class TestPublishGitHubPages(unittest.TestCase):
+    def test_market_runner_replaces_cloudflare_tunnel_with_github_pages(self):
+        mr_text = MARKET_RUNNER_YML.read_text(encoding="utf-8")
+        for removed in ("cloudflared", "trycloudflare", "localhost.run", "CF_TUNNEL_TOKEN"):
+            self.assertNotIn(removed, mr_text)
+        self.assertIn("scripts/publish_gh_pages.py", mr_text)
+        self.assertIn("DASHBOARD_HOST: '127.0.0.1'", mr_text)
+        self.assertIn("--dashboard-host 127.0.0.1", mr_text)
+        self.assertIn("--interval-seconds 360", mr_text)
+        if importlib.util.find_spec("yaml") is not None:
+            import yaml
+
+            doc = yaml.safe_load(mr_text)
+            self.assertIn("run-market-engine", doc["jobs"])
+
+    def test_publish_snapshot_to_branch_creates_and_updates_gh_pages(self):
+        from scripts.publish_gh_pages import (
+            collect_snapshot,
+            publish_snapshot_to_branch,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bare = tmp / "origin.git"
+            work = tmp / "work"
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+            subprocess.run(["git", "clone", str(bare), str(work)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(work), "config", "user.name", "Test User"], check=True)
+            (work / "active_trades.json").write_text('{"keep": "main_state"}\n', encoding="utf-8")
+            subprocess.run(["git", "-C", str(work), "add", "active_trades.json"], check=True)
+            subprocess.run(["git", "-C", str(work), "commit", "-m", "init main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work), "push", "-u", "origin", "main"], check=True, capture_output=True)
+            main_sha_before = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
+
+            snap1 = {
+                "generated_at": "2026-12-10 09:00:00 UTC",
+                "mode": "DEMO",
+                "controller_attached": True,
+                "current_equity": 10250.5,
+                "equity_history": [{"time": "09:00:00", "equity": 10250.5}],
+                "active_signals": [],
+                "TRADING212_API_KEY": "must_be_redacted",
+            }
+            self.assertTrue(publish_snapshot_to_branch(work, snap1, branch="gh-pages", remote="origin"))
+
+            snap2 = dict(snap1, generated_at="2026-12-10 09:06:00 UTC", current_equity=10400.0)
+            self.assertTrue(publish_snapshot_to_branch(work, snap2, branch="gh-pages", remote="origin"))
+
+            # Main branch and working tree remain untouched
+            self.assertEqual(
+                subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip(),
+                main_sha_before,
+            )
+            self.assertEqual((work / "active_trades.json").read_text(encoding="utf-8"), '{"keep": "main_state"}\n')
+
+            verify_pages = tmp / "verify_pages"
+            subprocess.run(["git", "clone", "--branch", "gh-pages", str(bare), str(verify_pages)], check=True, capture_output=True)
+            self.assertTrue((verify_pages / ".nojekyll").is_file())
+            self.assertTrue((verify_pages / "index.html").is_file())
+            data_payload = json.loads((verify_pages / "data.json").read_text(encoding="utf-8"))
+            self.assertFalse(data_payload["controller_attached"])
+            self.assertTrue(data_payload["static_host"])
+            self.assertEqual(data_payload["current_equity"], 10400.0)
+            self.assertNotEqual(data_payload.get("TRADING212_API_KEY"), "must_be_redacted")
+
+            html_text = (verify_pages / "index.html").read_text(encoding="utf-8")
+            self.assertIn("isStaticSiteMode", html_text)
+            self.assertIn("10400.0", html_text)
+
+            # Verify collect_snapshot recovers embedded INITIAL_DATA when port=0
+            html_copy = tmp / "signals_dashboard.html"
+            html_copy.write_text(html_text, encoding="utf-8")
+            recovered = collect_snapshot(port=0, html_fallback=html_copy)
+            self.assertEqual(recovered["current_equity"], 10400.0)
+            self.assertEqual(len(recovered["equity_history"]), 1)
+
+            # No leftover worktree registrations remain
+            wt_list = subprocess.check_output(["git", "-C", str(work), "worktree", "list"], text=True)
+            self.assertEqual(len([line for line in wt_list.splitlines() if line.strip()]), 1)
 
 
 if __name__ == "__main__":
