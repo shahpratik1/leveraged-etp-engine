@@ -227,8 +227,8 @@ jobs:
           }
           trap cleanup_state_backup EXIT
 
-          DASH_HTML_BACKUP="signals_dashboard.html"
-          if [ -f signals_dashboard.html ]; then
+          DASH_HTML_BACKUP=""
+          if [ -f signals_dashboard.html ] && ! git diff --quiet -- signals_dashboard.html; then
             cp signals_dashboard.html "$STATE_BACKUP_DIR/signals_dashboard.html"
             DASH_HTML_BACKUP="$STATE_BACKUP_DIR/signals_dashboard.html"
           fi
@@ -289,8 +289,9 @@ jobs:
           fi
 
           # Publish final end-of-session read-only dashboard snapshot to gh-pages
+          HTML_FALLBACK_ARG="${DASH_HTML_BACKUP:-/nonexistent_signals_dashboard.html}"
           python3 scripts/publish_gh_pages.py \
             --once \
             --port 0 \
-            --html-fallback "$DASH_HTML_BACKUP" \
+            --html-fallback "$HTML_FALLBACK_ARG" \
             || echo "⚠️ Final GitHub Pages snapshot publish skipped."
