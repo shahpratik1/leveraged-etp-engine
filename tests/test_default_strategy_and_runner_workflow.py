@@ -408,6 +408,22 @@ class TestPublishGitHubPages(unittest.TestCase):
             wt_list = subprocess.check_output(["git", "-C", str(work), "worktree", "list"], text=True)
             self.assertEqual(len([line for line in wt_list.splitlines() if line.strip()]), 1)
 
+    def test_static_snapshot_uses_ml_alpha_default_without_legacy_labels(self):
+        from trading_system.config import settings
+        from trading_system.dashboard.server import (
+            _normalize_dashboard_snapshot,
+            build_static_snapshot_data,
+        )
+
+        with patch.object(settings, "ACTIVE_STRATEGY", "ml_alpha"):
+            normalized = _normalize_dashboard_snapshot({"active_signals": [], "config": {}})
+            snap = build_static_snapshot_data(normalized)
+        exec_mode = str((snap.get("broker_status") or {}).get("execution_mode") or "")
+        self.assertNotIn("S3 Dual-Core", exec_mode)
+        self.assertIn("ml_alpha", exec_mode)
+        self.assertTrue(snap.get("static_host"))
+        self.assertFalse(snap.get("controller_attached"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,33 +1,36 @@
 # Cloudflare Worker Cron Dispatcher for Market Runner
 
-This lightweight, 100% free serverless Cloudflare Worker solves GitHub Actions' unreliable cron scheduler.
+This lightweight, free serverless Cloudflare Worker replaces GitHub Actions' built-in `schedule:` trigger (which frequently delays or drops events on busy weekdays) while handling **GMT / BST (`Europe/London`) Daylight Saving Time** cleanly.
 
-### Why use Cloudflare Cron Triggers instead of GitHub Actions `schedule:`?
-* **Zero Delay / 0s Jitter**: Cloudflare's distributed edge triggers crons at the exact second (`07:55` and `12:25 UTC`).
-* **Never Dropped**: GitHub Actions often drops scheduled events on busy weekdays; Cloudflare never drops cron triggers.
-* **Dispatches as High Priority**: Calls GitHub's `POST .../actions/workflows/market_runner.yml/dispatches` (`workflow_dispatch`), so GitHub spins up an Ubuntu VM immediately within 5 seconds.
-* **100% Free**: Uses ~2 requests/day out of Cloudflare's 100,000 free requests/day limit.
-
----
-
-### Method 1: 2-Minute Setup in Cloudflare Dashboard (No Terminal)
-
-1. Go to [dash.cloudflare.com](https://dash.cloudflare.com) → **Workers & Pages** → **Create Application** → **Create Worker**.
-2. Name it `market-runner-cron` and click **Deploy**.
-3. Click **Edit code**, paste the contents of [`src/index.js`](./src/index.js), and click **Deploy**.
-4. Go to **Settings** → **Variables and Secrets**:
-   * Add secret: `GITHUB_PAT`
-   * Value: A GitHub Personal Access Token with `actions:write` or `repo` permissions (generate at [github.com/settings/tokens](https://github.com/settings/tokens)).
-5. Go to **Settings** → **Triggers** → **Cron Triggers** → **Add Cron Trigger**:
-   * `55 7 * * 1-5` (Morning Session: 07:55 UTC / 08:55 CET)
-   * `25 12 * * 1-5` (Afternoon Session: 12:25 UTC / 13:25 CET)
+### How It Works
+* **Dual-UTC Triggers with `Europe/London` Filter**: `wrangler.json` schedules two UTC candidate hours per session (`55 6,7 * * MON-FRI` and `25 11,12 * * MON-FRI`). Inside `src/index.js`, `getLondonHHMM()` checks `timeZone: "Europe/London"` and executes **only at `07:55` and `12:25 Europe/London`**:
+  * **Winter (GMT)**: fires at `07:55 UTC` and `12:25 UTC`
+  * **Summer (BST)**: fires at `06:55 UTC` and `11:25 UTC`
+* **Split-Session Alignment**: Dispatches [`.github/workflows/market_runner.yml`](../.github/workflows/market_runner.yml) on `ref: "main"` via GitHub's `workflow_dispatch` API, cleanly splitting LSE hours into morning (`~07:55-12:20 Europe/London`) and afternoon (`12:25-16:35 Europe/London`) runs well inside GitHub's 360-minute job timeout.
+* **Automated GitHub Pages Refresh**: Each dispatched GitHub Actions run keeps its internal Workbench server on `127.0.0.1:8080` and periodically publishes sanitized snapshots to `origin/gh-pages` via [`scripts/publish_gh_pages.py`](../scripts/publish_gh_pages.py). *(Note: Cloudflare is used **only** for cron dispatch here — `cloudflared` Quick Tunnels are no longer used.)*
+* **Manual HTTP Endpoint**: Visiting `<worker-url>/trigger` triggers `market_runner.yml` immediately; any other path returns a `200 text/plain` schedule & health status.
 
 ---
 
-### Method 2: Deploy with Wrangler CLI
+### Setup Option 1: Cloudflare Dashboard (No Terminal)
+
+1. Go to [dash.cloudflare.com](https://dash.cloudflare.com) -> **Workers & Pages** -> **Create Application** -> **Create Worker**.
+2. Deploy the worker, then paste [`src/index.js`](./src/index.js) in the code editor and re-deploy.
+3. Go to **Settings -> Variables and Secrets** and add secret `GITHUB_PAT` (a GitHub Personal Access Token with `actions:write` / `repo` scope).
+4. Go to **Settings -> Triggers -> Cron Triggers** and add **both** UTC expressions:
+   * `55 6,7 * * MON-FRI` *(fires workflow at 07:55 Europe/London)*
+   * `25 11,12 * * MON-FRI` *(fires workflow at 12:25 Europe/London)*
+
+---
+
+### Setup Option 2: Deploy with Wrangler CLI
+
+Deploy from the repository root (using root [`wrangler.json`](../wrangler.json)) or inside `cloudflare-cron/` (using [`cloudflare-cron/wrangler.json`](./wrangler.json)):
 
 ```bash
 cd cloudflare-cron
 npx wrangler secret put GITHUB_PAT
 npx wrangler deploy
 ```
+
+Notice `src/index.js` keeps logging minimal (`console.error` only on missing secret or failed GitHub API dispatch).

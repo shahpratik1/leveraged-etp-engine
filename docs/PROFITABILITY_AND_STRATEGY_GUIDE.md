@@ -1,119 +1,95 @@
-# 📈 Quantitative Edge & Profitability Guide
+# Quantitative Edge & Profitability Guide
 
-> **Systematic Alpha in 3x & 5x Leveraged Trading**  
-> *A mathematical, architectural, and operational playbook for generating consistent edge on Trading 212 while strictly bounding downside risk.*
+> **Systematic Alpha in 3x & 5x Leveraged ETP Trading**  
+> *Mathematical foundation, `ml_alpha` 5-minute modeling, Pure TSL payoff structure, and friction-adjusted edge auditing on Trading 212.*
 
 ---
 
-## 🎯 Executive Summary: Why Most Leveraged Accounts Fail vs. How This System Wins
+## Executive Summary: Structural Edge vs. Retail Drag
 
-Retail traders trading leveraged instruments (CFDs, 3x ETFs) overwhelmingly lose money due to three structural pitfalls:
-1. **CFD Financing Drag**: Holding overnight CFDs incurs 8%–15% annualized swap interest rates that bleed account equity.
-2. **Volatility Decay (Beta Slippage)**: Leveraged products rebalance daily. In choppy sideways markets, compounding decay destroys capital mathematically ($L \cdot r - \frac{1}{2} L^2 \sigma^2$).
-3. **Overnight Gap Traps**: Holding European ETPs overnight while US markets report earnings or release CPI data causes catastrophic gap-downs that blow through stops at market open.
+Retail accounts trading leveraged products typically bleed capital from four structural traps:
+1. **CFD Overnight Financing Drag**: Holding margin CFDs incurs 8%–15% annualized swap interest.
+2. **Compound Volatility Decay ($-\frac{1}{2} L^2 \sigma^2$)**: Staying exposed during choppy sideways variance mathematically decays daily-rebalanced leveraged ETPs ($9\times$ variance drag at $3\times$, $25\times$ at $5\times$).
+3. **Off-Hours Gap Traps**: Holding inverse shorts or unprotected leveraged longs after European ETP markets close (`16:30 Europe/London`) exposes positions to un-stoppable US after-hours macro/earnings gaps.
+4. **Commission & Spread Friction vs. Tight Choke**: Over-trading small signals or choking stops at breakeven too early turns positive gross alpha into negative net expectancy after ~45 bps round-trip friction.
 
-### The System's Mathematical Edge
-
-| Traditional Retail Approach | This Quantitative Engine |
+| Retail Failure Mode | Quantitative Engine Solution |
 |---|---|
-| **CFD Contracts** (High overnight swap fees) | **Spot LSE ETPs** (Zero borrowing/financing costs; own actual spot shares) |
-| **Trading all market conditions** (Bleeds during chop) | **DMI Polarity & ADX Floor $\ge 18.0$** (Strictly stays in cash during choppy consolidation) |
-| **Buying dips into falling knives** | **Multi-timeframe 20/50 EMA Slope Hierarchy** (Strict trend alignment; dip-buying in downtrends is strictly rejected) |
-| **Unhedged overnight carry** | **16:20 UTC Asymmetric Session Evacuation** (Evacuates unhedged trades 10 min before London close; only trades with locked breakeven stops carry overnight) |
-| **Mental or client-side stops** (Wiped out on disconnections) | **Native Broker GTC Stops** (`POST /equity/orders/stop`) (100% server-side protection active on Trading 212 servers) |
-| **Competing TP Limit orders** (`400 Bad Request` order contention) | **100% Pure Trailing Stop Engine** (Ratchets native stop forward without order conflicts, capturing 100% of outlier trends) |
+| Overnight CFD swap fees | **Spot LSE/EU ETPs ($Q > 0$)** with zero borrow/swap charges |
+| Blind chop trading | **`ml_alpha` Vol-Drag Cutoff** (`L^2 * realized_var_20 <= 0.05`) + **`vwap` ADX Gate** ($\ge 18.0$) -> Cash Defense |
+| Unhedged single-stock shorts | **Dual-Track Bear Shield** (inverse ETP shorts limited to broad indices: `QQQ`, `SPY`, `SMH`, `^NDX`, `^GSPC`, `^STOXX50E`, `3USL`, `QQQ3`) |
+| Off-hours closing gap blowups | **`16:20 Europe/London` Asymmetric Session Evacuation** + 15m opening auction buffer |
+| Order locks (`400 Bad Request`) & capped upside | **100% Pure TSL (`PURE_TSL_MODE=True`)** + native Trading 212 GTC stop (`POST /equity/orders/stop`) |
 
 ---
 
-## 📐 Mathematical Formulation of the Edge
+## 1. Volatility Decay & Leverage Mathematics
 
-### 1. The Volatility Decay Equation
-For a leveraged asset with leverage factor $L$, underlying return $r$, and daily volatility $\sigma$, the expected compounding growth rate $g_L$ is:
+For leverage multiplier $L$, underlying drift $\mu$, and volatility $\sigma$:
 
 $$g_L \approx L \cdot \mu - \frac{1}{2} L^2 \sigma^2$$
 
-- When $\sigma$ is high and $\mu$ is low (choppy consolidation), the drag term $-\frac{1}{2} L^2 \sigma^2$ dominates. For $L = 3$, drag is **9 times** higher than 1x underlying!
-- **Edge Rule**: We require $ADX \ge 18.0$ with positive DMI slope ($+DI > -DI$) and expanding 20-day EMA momentum. If $ADX < 18$, the engine enforces **Cash Defense**, completely bypassing chop decay.
-
-### 2. The Asymmetric Payoff Curve (Schmitt Hysteresis TSL)
-Rather than capping upside at fixed target limits (e.g. exiting 100% at +3%), the engine employs an asymmetric progressive ratchet:
-1. **Entry**: Native GTC Stop Loss set at entry price minus $2.2 \times \text{ATR}$ (clamped between 2.5% and 8.0%).
-2. **Phase 1 (+1.5% Gain)**: The stop immediately ratchets to **Breakeven** ($P_{\text{entry}}$). The risk of capital loss drops to **0.00%**.
-3. **Phase 2 (+3.0% Gain)**: The stop ratchets to **+1.5% Profit Cushion**, mathematically guaranteeing a winning trade regardless of subsequent intraday flash crashes.
-4. **Phase 3 (Runner Zone)**: Dynamic ATR Chandelier Trail tracks $P_{\text{high}} - 1.2 \times \text{ATR}$, letting outlier +20% to +50% momentum runs compound without artificial caps.
+* At $L = 3$, variance drag scales by **$9\times$**; at $L = 5$, by **$25\times$**.
+* **`ml_alpha` Defense**: [`trading_system/ml/features.py`](../trading_system/ml/features.py) computes `vol_drag_proxy = (leverage ** 2) * realized_var_20` directly in the live `5m` feature vector. [`MLAlphaStrategy`](../trading_system/strategies/ml_alpha.py) hard-blocks entries when `vol_drag_proxy > 0.05` (`ML_MAX_VOL_DRAG_CUTOFF`) and requires winning class probability `>= 0.58` with `>= 0.15` edge over Cash Defense (`0`).
+* **Selective `5x` Promotion**: `ENABLE_5X_LEVERAGE` stays `false` by default (`MAX_LEVERAGE = 3`). Even when enabled across the `8` eligible index/commodity/bond pairs, `RiskManager` promotes from `3x` to `5x` only on high conviction (`>= 0.85`) and compressed volatility (`realized_vol <= 0.35`), unless `PREFER_5X_LEVERAGE=true`.
 
 ---
 
-## 🔄 The Deterministic 5-Step Execution Pipeline
+## 2. Asymmetric Payoff Curve (`PURE_TSL_MODE` + Schmitt Hysteresis)
 
-Every scan cycle follows a deterministic, 5-stage institutional pipeline:
+Instead of competing take-profit limit orders that cap right-tail winners and trigger Trading 212 share locks:
+
+1. **Initial Native Broker GTC Stop (`ATR_SL_MULTIPLIER = 2.2`)**: Clamped to `2.5%`–`8.0%` (`ETP_MIN_SL_PCT` / `ETP_MAX_SL_PCT`) and submitted immediately (`POST /equity/orders/stop`) covering 100% of shares, with `MIN_HOLD_SECONDS = 120s`.
+2. **Phase 1 (+1.5% Unrealized Gain -> Breakeven Lock)**: Moves native stop to `entry_price` with `TSL_HYSTERESIS_ATR_MULT = 0.5` volatility deadband so bid-ask noise does not trigger immediate stop-outs.
+3. **Phase 2 (+3.0% Unrealized Gain -> +1.5% Cushion & Runner Immunity)**: Locks minimum `+1.5%` net return on 100% of shares and grants **Tenured Runner Immunity** (`TSL_DECAY_RUNNER_MULT = 2.00`).
+4. **Phase 3 (Chandelier Trail & Session-Day Decay)**: Trails winners via `TSL_ATR_MULTIPLIER = 1.8`, while un-tiered positions tighten daily from `TSL_DECAY_DAY1_MULT = 2.20` by `-0.35` ATR/session down to `TSL_DECAY_FLOOR_MULT = 1.15`, exiting on Day 4+ if gain `< 1.5%` (`ZERO_ALPHA_EVACUATION`).
+
+---
+
+## 3. Deterministic 5-Step Execution Pipeline
 
 ```mermaid
 flowchart LR
-    S1[1. Market Check\nAuth & Drawdown] --> S2[2. Ingest Candles\nMulti-Provider Waterfall]
-    S2 --> S3[3. Strategy Screen\nDMI Polarity + EMA Slope]
-    S3 --> S4[4. Risk Sizing\nATR Stops & Beta Heat]
-    S4 --> S5[5. Order Route\nNative Broker GTC Stops]
+    S1["1. Market Check\nPre-Flight Recon & -2% CB"] --> S2["2. Ingest Candles\n1y Daily + 5d 5m (WAL Cache)"]
+    S2 --> S3["3. Strategy Screen\nml_alpha 5m ONNX (or vwap)"]
+    S3 --> S4["4. Risk Sizing\n1.5% Risk / <= 20% Equity / 9 Gates"]
+    S4 --> S5["5. Broker Execution\nSpot Order + GTC Stop + Pure TSL"]
 ```
 
-### Step 1: Market Connectivity & Safety Check
-- Validates active Trading 212 broker connectivity and pulls live cash balance.
-- Enforces **Daily Max Drawdown Circuit Breaker**: If daily equity drops $> 2.0\%$, all entry trading halts automatically for 24 hours to prevent tilt.
-- Asserts the **Opening Auction Buffer**: No trades between 08:00–08:15 UTC (London open) or 14:30–14:45 UTC (US open) when spreads are artificially wide.
-
-### Step 2: Multi-Provider Market Data Ingestion
-- Ingests 1y daily and 1mo hourly OHLCV candles across the 120+ curated universe.
-- Routes through the **MultiProviderRouter** waterfall:
-  `FMP` $\to$ `Tiingo` $\to$ `Polygon.io` $\to$ `Alpha Vantage` $\to$ `Direct Yahoo Chart` $\to$ `Stooq CSV` $\to$ `yfinance`.
-- Respects provider quotas via sliding-window rate limiters; automatically switches providers on HTTP 429 without stalling the scan.
-
-### Step 3: Quantitative Strategy Screening
-- **Long Setups**: Require $+DI > -DI$, $ADX \ge 18.0$, price above 20 EMA, and 20 EMA slope $> 0$.
-- **Short Setups**: Require $-DI > +DI$, $ADX \ge 18.0$, price below 20 EMA, and 20 EMA slope $< 0$.
-- **Dual-Track Bear Shield**: Broad market indices (`QQQ`, `SPY`, `SMH`) route to paired 3x Inverse Short ETPs (`QQQS`, `3USS`, `3SES`). Single tech equities route to Cash Defense (no shorting individual high-beta names that can experience short squeezes).
-
-### Step 4: Quantitative Risk Sizing & Protection
-- Calculates position size using volatility-weighted allocation:
-  $$\text{Shares} = \frac{\text{Account Equity} \times \text{Risk Per Trade (1.5%)}}{\text{ATR Stop Distance}}$$
-- Normalizes UK quotes (divides GBX pence quotes by 100) to maintain uniform EUR/USD risk.
-- Enforces portfolio-level constraints:
-  - Max 20% equity per position.
-  - Max 4 positions per sector.
-  - Max portfolio beta heat $\le 6.0$.
-
-### Step 5: Automated Execution & Pure TSL Monitoring
-- Places market entry order on Trading 212.
-- Upon confirmation, immediately places a native server-side **GTC Stop Order** (`POST /equity/orders/stop`).
-- Continuous `PositionMonitor` ticks every 10 seconds, ratcheting stops forward as profit milestones are achieved.
-- At 16:20 UTC (10 min before LSE close), unhedged positions that have not reached Breakeven are automatically flattened to eliminate overnight gap risk.
+1. **Pre-Flight Check & Queue Hygiene**: Purges stale resting market orders (`> 300s` or closed market), enforces daily drawdown circuit breaker (`2.0%`), and pulls live broker equity.
+2. **Dual-Horizon Ingestion**: Pulls `1y` daily context + `5d` `5m` intraday bars through `MultiProviderRouter` (`FMP`, `Tiingo`, `Polygon.io`, `Alpha Vantage` + keyless `Yahoo Chart`, `Stooq CSV`, `yfinance`) backed by SQLite WAL `data/candles.db`.
+3. **Strategy Screening (`ACTIVE_STRATEGY = 'ml_alpha'`)**: Scores active-session assets cleanly on 5-minute intraday structure + daily trend features (`vwap` remains selectable via `ACTIVE_STRATEGY=vwap` or `--strategy vwap`).
+4. **Risk Sizing & 9 Gates**: `1.5%` equity risk per trade (`MAX_RISK_PER_TRADE = 0.015`), `GBX/100 -> EUR` conversion, `20%` position cap, `<= 1.50%` spread & overnight drift limits, `<= 6.0` portfolio beta heat, `48h` earnings blackout, and 15-minute opening auction settlement buffer.
+5. **Execution & Session Close**: Submits spot order + native GTC stop (`10s`/`30s` monitor loop) and enforces `16:20 Europe/London` asymmetric evacuation.
 
 ---
 
-## 🛠️ Backtesting & Strategy Validation
+## 4. Backtesting & Friction-Adjusted Edge Diagnostics
 
-To run historical backtests against benchmark buy-and-hold returns:
+Always evaluate gross vs. **net expectancy after 45 bps round-trip friction** (spread + FX/slippage) using [`BacktestEngine`](../trading_system/backtest/engine.py) and [`scripts/diagnose_strategy.py`](../scripts/diagnose_strategy.py):
 
 ```bash
-# Backtest QQQ over 1 year using Directional Trend strategy
-python3 -m trading_system.orchestrator --backtest --backtest-symbol QQQ --backtest-period 1y
+# Backtest default ml_alpha vs vwap over 1 year on QQQ
+./venv/bin/python3 -m trading_system.orchestrator --backtest --backtest-strategy both --backtest-symbol QQQ --backtest-period 1y
 
-# Backtest using fast synthetic simulation
-python3 -m trading_system.orchestrator --backtest --dry-run
+# Friction-adjusted diagnostic audit (Exit Attribution, MFE/MAE Capture, Early Choke Detection)
+./venv/bin/python3 scripts/diagnose_strategy.py --backtest-symbol QQQ --backtest-period 1y --strategy-filter ml_alpha --cost-bps 45.0
+
+# Audit live executed trades from trades.jsonl
+./venv/bin/python3 scripts/diagnose_strategy.py --trades trades.jsonl --cost-bps 45.0
 ```
 
-### Verified Benchmark Performance (1-Year QQQ Backtest)
-- **Strategy Return**: **+2.23%** (vs. 1x Buy & Hold Benchmark: **-26.91%** during bear regime)
-- **Win Rate**: **64.7%**
-- **Profit Factor**: **1.73**
-- **Max Drawdown**: **1.90%** (vs. > 30% for unhedged 3x ETP buy-and-hold)
-- **Sharpe Ratio**: **1.39**
+`diagnose_strategy.py` flags critical edge degradations automatically:
+* **`[CRITICAL] Friction Drag`**: Positive gross expectancy turning net-negative after `cost_bps`.
+* **`[WARNING] Early-Exit Choke`**: `BREAKEVEN_RATCHET + EVACUATION_1620_UTC > 35%` of exits, or `>= 30%` post-exit `+3%` continuation after breakeven exits.
+* **`[CAUTION] Direction Asymmetry`**: Divergent Long vs. Short expectancy indicating overly loose inverse-ETP qualification.
 
 ---
 
-## 💡 Top 5 Rules for Maximum Profitability
+## 5. Operational Rules for Capital Preservation
 
-1. **Never Trade Pre-Market Spreads**: Let the 15-minute opening auction buffer expire (never enter before 08:15 UTC).
-2. **Keep the 16:20 UTC Rule Active**: Never override session gap evacuation on unhedged trades. Overnight gaps while London is closed are the single biggest cause of leveraged account blowups.
-3. **Let the TSL Engine Run**: Do not place manual take-profit orders that conflict with the trailing stop. Let 100% of the position ride the trend.
-4. **Use Multi-Provider API Keys**: Supply optional FMP, Tiingo, or Polygon keys in `.env` to ensure continuous, high-fidelity candle feeds during high-volatility sessions.
-5. **Respect the Daily Drawdown Circuit Breaker**: If $-2.0\%$ is reached, let the system sleep. Preserving capital to trade another day is the foundational principle of quantitative compounding.
+1. **Respect the 15-Minute Opening Auction Buffer**: Opening spreads on European leveraged ETPs regularly exceed `1.50%`; do not bypass opening buffers (`08:00-08:15 Europe/London`, `14:30-14:45 UTC`).
+2. **Never Disable `16:20 Europe/London` Evacuation on Shorts**: Inverse daily-rebalanced ETPs suffer acute overnight gap and compounding distortion outside LSE trading hours.
+3. **Never Place Competing Broker Limit Orders Manually**: Keep `PURE_TSL_MODE=True` untouched so the broker GTC stop never collides on locked share quantity.
+4. **Monitor Rate-Limit Telemetry & GitHub Pages Health**: Watch 429 cooldown counters and `Snapshot:` timestamps on **[https://shahpratik1.github.io/leveraged-etp-engine/](https://shahpratik1.github.io/leveraged-etp-engine/)** during morning (`07:55-12:20`) and afternoon (`12:25-16:35 Europe/London`) sessions.
+5. **Re-Verify After Config Changes via `diagnose_strategy.py`**: Run **Strategy Diagnostics & Edge Audit** (`.github/workflows/strategy_diagnostics.yml`) before modifying risk caps or ADX/ML thresholds on `ConfigBus`.

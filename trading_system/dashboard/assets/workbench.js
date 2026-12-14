@@ -2638,7 +2638,7 @@
       el(
         "span",
         { className: "wb-pill wb-mono" },
-        `${pairsCount} Pairs${eurRatio ? ` • ${eurRatio} EUR` : ""}`
+        `${pairsCount} Pairs${eurRatio ? ` • ${/eur/i.test(eurRatio) ? eurRatio : `${eurRatio} EUR`}` : ""}`
       )
     );
 
@@ -2734,7 +2734,7 @@
         el("h1", { className: "wb-title", text: "Trading 212 Quantitative Control Workbench" }),
         el("p", {
           className: "wb-subtitle",
-          text: broker.execution_mode || "Epoch-versioned directional trend engine with native server GTC stops.",
+          text: broker.execution_mode || "Epoch-versioned ML Alpha & 5m quantitative engine with native server GTC stops.",
         })
       )
     );
@@ -3136,7 +3136,7 @@
 
     const whereDetail = (funnel && funnel.counts && funnel.counts.universe > 0)
       ? `${funnel.counts.executed || 0} executed • ${funnel.counts.screened || 0} screened of ${funnel.counts.universe} total`
-      : `${(state.data && state.data.pairs_watchlist ? state.data.pairs_watchlist.length : 24)} universe pairs monitored`;
+      : `${(state.data && state.data.pairs_watchlist ? state.data.pairs_watchlist.length : 120)} universe pairs monitored`;
 
     const nextDetail = (currentStep === 5 || stepStatus === "standby")
       ? "Next 5-minute automated universe scan cycle"
@@ -3198,7 +3198,7 @@
             ["universe", "Universe"],
             ["screened", "Screened"],
             ["strategy", "Strategy"],
-            ["debate", "Debate"],
+            ["debate", "Screen Pass"],
             ["gates", "Risk Gates"],
             ["executed", "Executed"],
           ]
@@ -3298,7 +3298,7 @@
       container.appendChild(legacyGateList);
     }
 
-    // Expandable 24-Stock Pipeline Tracker
+    // Expandable Universe Pipeline Tracker
     const watchlist = (state.data && Array.isArray(state.data.pairs_watchlist)) ? state.data.pairs_watchlist : [];
     const activeSignals = (state.data && Array.isArray(state.data.active_signals)) ? state.data.active_signals : [];
     const activeTickerSet = new Set(activeSignals.map((s) => s.ticker));
@@ -3316,7 +3316,7 @@
           renderMissionControlCard(container);
         },
       },
-      el("span", { text: state.trackerExpanded ? "▲ Hide Universe Stock Tracker" : `▼ Show Universe Stock Tracker (${watchlist.length || 24} assets)` })
+      el("span", { text: state.trackerExpanded ? "▲ Hide Universe Stock Tracker" : `▼ Show Universe Stock Tracker (${watchlist.length || 120} assets)` })
     );
     trackerSection.appendChild(toggleBtn);
 
@@ -3327,9 +3327,9 @@
       const colFiltered = el("div", { className: "wb-tracker-col" });
       colFiltered.appendChild(el("div", { className: "wb-tracker-col-header" }, el("span", { text: "1. Filtered Out" })));
 
-      // Column 2: In Debate
+      // Column 2: Strategy Screened
       const colDebate = el("div", { className: "wb-tracker-col" });
-      colDebate.appendChild(el("div", { className: "wb-tracker-col-header" }, el("span", { text: "2. In Debate" })));
+      colDebate.appendChild(el("div", { className: "wb-tracker-col-header" }, el("span", { text: "2. Screening" })));
 
       // Column 3: Risk Sizing
       const colSizing = el("div", { className: "wb-tracker-col" });
@@ -3355,10 +3355,10 @@
         const tk = pair.long_ticker || pair.underlying;
         if (activeTickerSet.has(tk)) return;
 
-        // If currently in debate/progress
+        // If currently screening/sizing in progress
         if (progress && Array.isArray(progress.active_assets) && progress.active_assets.includes(tk)) {
           if (progress.step === 4) {
-            colDebate.appendChild(el("div", { className: "wb-tracker-item" }, el("span", { className: "wb-tracker-item-ticker", text: tk }), el("span", { className: "wb-badge wb-badge--indigo", text: "Debating" })));
+            colDebate.appendChild(el("div", { className: "wb-tracker-item" }, el("span", { className: "wb-tracker-item-ticker", text: tk }), el("span", { className: "wb-badge wb-badge--indigo", text: "Screening" })));
             return;
           } else if (progress.step === 5 || progress.step === 6) {
             colSizing.appendChild(el("div", { className: "wb-tracker-item" }, el("span", { className: "wb-tracker-item-ticker", text: tk }), el("span", { className: "wb-badge wb-badge--sky", text: "Sizing" })));
@@ -3683,7 +3683,7 @@
       el(
         "summary",
         null,
-        el("span", { text: `Monitored Asset Directory (${pairs.length} Pairs${eurRatio ? ` • ${eurRatio} EUR` : ""})` }),
+        el("span", { text: `Monitored Asset Directory (${pairs.length} Pairs${eurRatio ? ` • ${/eur/i.test(eurRatio) ? eurRatio : `${eurRatio} EUR`}` : ""})` }),
         el("span", { className: "wb-badge wb-badge--indigo", text: "Toggle Directory" })
       )
     );
@@ -4059,8 +4059,7 @@
         },
       },
       el("option", { value: "ml_alpha", selected: activeStrat === "ml_alpha", text: "ML Alpha Engine (Multi-Factor ONNX)" }),
-      el("option", { value: "vwap", selected: activeStrat === "vwap", text: "VWAP Session Trend (Breakout & Volume)" }),
-      el("option", { value: "supertrend", selected: activeStrat === "supertrend", text: "Supertrend (Experimental)" })
+      el("option", { value: "vwap", selected: activeStrat === "vwap", text: "VWAP Session Trend (Breakout & Volume)" })
     );
     grid.appendChild(
       el(
@@ -4079,9 +4078,9 @@
 
     const segControl = el("div", { className: "wb-segmented-control" });
     const tiers = [
-      ["conservative", "Conservative (0.5%)", 0.0075, 2.5],
-      ["balanced", "Balanced (1.0%)", 0.015, 2.2],
-      ["aggressive", "Aggressive (1.5%)", 0.02, 1.8],
+      ["conservative", "Conservative (0.75%)", 0.0075, 2.5],
+      ["balanced", "Balanced (1.5%)", 0.015, 2.2],
+      ["aggressive", "Aggressive (2.0%)", 0.02, 1.8],
     ];
     tiers.forEach(([tierKey, tierLabel, riskVal, slVal]) => {
       segControl.appendChild(
@@ -4218,7 +4217,7 @@
       state.viewMode = "advanced";
     }
     const slot = doc.getElementById("config-param-groups-slot");
-    const tb = doc.getElementById("config-toolbar");
+    const tb = doc.getElementById("config-toolbar-card");
     const qc = doc.getElementById("quick-controls-card");
 
     if (state.viewMode === "simple") {

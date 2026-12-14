@@ -1,106 +1,91 @@
-# Project: Quantitative Trading Strategy Alpha Overhaul & Systemic Architectural Harmonization
+# Project: Quantitative 3x/5x Leveraged Trading Engine & Live Control Plane
 
 ## Architecture
-The Trading 212 algorithmic system is an autonomous multi-agent quantitative trading engine for leveraged equities and ETPs.
-- **Data & Indicators Layer**: `trading_system/data/` (`trading212_client.py`, `leveraged_universe.py`, `candle_db.py`, `multi_provider.py`). Provides multi-provider waterfall routing (FMP, Tiingo, Polygon.io, Alpha Vantage, Yahoo Chart, Stooq CSV), SQLite WAL delta caching, indicator computation (RSI, EMA, ADX, ATR, Donchian, Bollinger, Volatility, DMI +/-DI, 20 EMA slope), and live broker connectivity.
-- **Quantitative Strategy Engine**: `trading_system/strategies/` (`base.py`, `registry.py`, `directional_trend.py`, `vwap.py`). Decoupled strategy architecture with `BaseStrategy` Protocol, `StrategySignal`, and `StrategyRegistry`. Supports `DirectionalTrendStrategy` (DMI polarity gating + 20/50 EMA slope hierarchy + MACD divergence filtering + Dual-Track Bear Regime execution) and `VWAPStrategy`.
-- **Screener & Regime Layer**: `trading_system/screener/` (`laya_screener.py`). Filters universe candidates, runs parallel multi-threaded screening across 120+ pairs, and generates structured decision funnel attribution reports.
-- **Agent Deliberation Layer**: `trading_system/agents/` (`technical_agent.py`, `risk_manager.py`, `debate_engine.py`, `strategy_improvement_agent.py`). Pure System 2 deliberative multi-agent debate (technical + fundamental + dialectic arbiter) with fast reflex bypass completely removed.
-- **Execution & Position Monitoring Layer**: `trading_system/orchestrator.py`, `trading_system/execution/position_monitor.py`. Pre-flight broker order queue reconciliation (stale order purge & in-flight deduplication), 15-minute market opening auction buffer, pre-trade drift & spread gates, 100% Pure Trailing Stop Loss engine (0% TP limits), and native Trading 212 GTC stop synchronization.
-- **Backtesting & Simulation Layer**: `trading_system/backtest/` (`engine.py`). Simulates strategy execution across historical OHLCV data and verifies statistical edge (Sharpe, Profit Factor, Win Rate).
-- **Control Plane, Dashboard & Cloud/Edge Layer**: `trading_system/dashboard/server.py`, `trading_system/config_bus.py`, `scripts/deploy_to_pi.sh`, `.github/workflows/market_runner.yml`. Live Web Workbench with dynamic ConfigBus profiles and epochs, token auth, SSE telemetry, Cloudflare Quick Tunnel, and Raspberry Pi systemd daemon.
 
-## Feature Inventory
+The Trading 212 algorithmic system is an autonomous quantitative trading engine for spot 3x (and optional 5x) leveraged Exchange-Traded Products (ETPs):
+
+- **Data & Indicators Layer** (`trading_system/data/`): `trading212_client.py`, `leveraged_universe.py`, `candle_db.py`, `multi_provider.py`. Dual-horizon OHLCV ingestion (`1y` daily + `5d` `5m` intraday), thread-safe `MultiProviderRouter` waterfalls (`FMP`, `Tiingo`, `Polygon.io`, `Alpha Vantage` + keyless `Yahoo Chart`, `Stooq CSV`, `yfinance`), SQLite WAL delta caching (`data/candles.db`), `Europe/London` DST-aware market session checks, and `CURATED_3X_PAIRS` (`120` curated pairs, `8` with optional `5x` leverage).
+- **Machine Learning & Strategy Layer** (`trading_system/ml/`, `trading_system/strategies/`): `BaseStrategy` Protocol (`base.py`) and `@StrategyRegistry.register` (`registry.py`). Default active strategy is **`ml_alpha`** (`ml_alpha.py`, `14`-feature zero-lookahead LightGBM -> ONNX opset 12 classifier `models/ml_alpha_v1.onnx` with volatility-drag cutoff and triple-barrier training in `labeling.py`), alongside **`vwap`** (`vwap.py`). Legacy **`directional_trend`** (`directional_trend.py`) remains registered for backtest comparison only and is excluded from `CONFIG_SCHEMA["ACTIVE_STRATEGY"]`.
+- **Screener Layer** (`trading_system/screener/`): `laya_screener.py` (`LayaScreener`, `TechnicalFallbackScreener`) orchestrates parallel screening across active exchange sessions and emits structured Decision Funnel attribution with parameter deep links.
+- **Risk & Diagnostics Layer** (`trading_system/agents/`): `risk_manager.py` enforces volatility sizing (`1.5%` capital risk / ATR stop), GBX/100 currency normalization, 20% equity cap, portfolio beta heat `<= 6.0`, and safety gates; `strategy_improvement_agent.py` provides standalone `trades.jsonl` bottleneck auditing (disabled in live orchestrator runtime); `technical_agent.py` is a legacy stub (earlier `debate_engine.py` and `fundamental_agent.py` modules were removed).
+- **Execution & Position Monitoring Layer** (`trading_system/orchestrator.py`, `trading_system/execution/position_monitor.py`): Pre-flight order queue reconciliation (stale order purge `> 300s`, duplicate suppression), 15-minute opening auction buffer, real-time spread (`< 1.50%`) and overnight drift (`< 1.50%`) gates, native Trading 212 GTC server stops (`POST /equity/orders/stop`), 100% Pure Trailing Stop Loss (`+1.5%` Breakeven, `+3.0%` Cushion `+1.5%`, Chandelier `TSL_ATR_MULTIPLIER = 1.8`, Session-Day Decay `2.20 - 0.35*(session-1)` floor `1.15`, Runner `2.00`), and `16:20 Europe/London` asymmetric evacuation.
+- **Backtesting & Diagnostics Layer** (`trading_system/backtest/engine.py`, `scripts/diagnose_strategy.py`): Multi-strategy historical simulator (`ml_alpha`, `vwap`, `directional_trend`, `both`, `all`) and friction-adjusted (`45.0` bps default) exit/choke diagnostics CLI & GitHub Actions workflow.
+- **Control Plane, Cloud Runner & GitHub Pages Layer** (`trading_system/dashboard/`, `trading_system/config_bus.py`, `scripts/publish_gh_pages.py`, `cloudflare-cron/`, `.github/workflows/market_runner.yml`): Local authenticated Web Workbench (SSE `/stream`, dynamic `ConfigBus` epochs and presets, fail-closed bearer token), Cloudflare Worker Cron dispatching morning (`07:55`) and afternoon (`12:25` `Europe/London`) split workflows, automatic read-only GitHub Pages snapshot publishing to `origin/gh-pages` (`https://shahpratik1.github.io/leveraged-etp-engine/`), and Raspberry Pi 5 `systemd` deployment (`scripts/deploy_to_pi.sh`).
+
+---
+
+## Feature & Evolution Inventory
+
 | # | Feature | Description | Milestone | Source |
-|---|---------|-------------|-----------|--------|
-| 1 | `MarketDataProvider.get_quote` | Implement live & synthetic quote getter for execution tickers | M1 | Survey 3 / R3 |
-| 2 | Live ETP Pricing in Position Sizing | Query `card.trading212_ticker` quote & currency before calculating `position_size_shares` | M1 | Survey 3 / R3 |
-| 3 | LSE GBX Pence Normalization | Divide GBX pence by 100 to GBP and convert to base EUR; enforce 20% equity cap | M1 | Survey 3 / R3 |
-| 4 | `3GISl_EQ` Sizing Verification | Verify 3GISl_EQ (7805p) sizes to ~10 shares (~€940) rather than 24 shares (~€2,256) | M1 | Survey 3 / R3 |
-| 5 | Live Broker Equity in Dashboard | Replace synthetic $10k with `client.get_account_cash().total` (€4,923.05) & update `€` UI | M1 | Survey 3 / R3 |
-| 6 | Hermetic Test Suite Baseline | Fix `test_asymmetric_session.py` fixture isolation and keyword bug in `strategy_improvement_agent.py` | M1 | Survey 2 & 3 / R2 |
-| 7 | Extended Technical Indicators | Add Donchian 20d, Bollinger Bands (%B, Bandwidth), Keltner Channels, and ATR Spike Ratio to `compute_indicators()` | M2 | Survey 1 / R1 |
-| 8 | Market Regime Classifier | Implement ADX < 22 -> Chop, ADX >= 25 & 20 EMA > 50 EMA -> Trending, Vol > 65% / ATR Spike -> High-Vol | M2 | Survey 1 / R1 |
-| 9 | Multi-Regime Signal Routing | Route Chop to 3-RSI Mean Reversion, Trending to Donchian/EMA Breakout, High-Vol to size cut / cash preservation | M2 | Survey 1 / R1 |
-| 10 | Dynamic Profit-Taking Ratchets | Calibrate +1.5R (50%), +2.5R (25%), +3.5R (25%) profit milestones in config, risk manager, position monitor | M2 | Survey 1 / R1 |
-| 11 | Progressive Trailing Stops | Lock in gains progressively at +1.5% (breakeven) and +3.0% (+1.5% profit cushion) unrealized profit | M2 | Survey 1 / R1 |
-| 12 | Backtest Multi-Regime Simulation | Extend `BacktestEngine` with ADX, EMA, Donchian, Bollinger, and 3-regime execution logic | M3 | Survey 2 / R2 |
-| 13 | Universe Backtesting Pipeline | Batch backtest across 120-asset 3x universe (`CURATED_3X_PAIRS`) using daily candles | M3 | Survey 2 / R2 |
-| 14 | Quantitative Edge Verification | Implement `meets_benchmark_targets` enforcing Sharpe >= 1.5, Profit Factor >= 1.75, Win Rate >= 60% | M3 | Survey 2 / R2 |
-| 15 | 100% Zero-Regression Test Suite | Ensure 192+ unit tests pass with zero errors | M3 | Survey 2 / R2 |
-| 16 | E2E Test Suite Pass (Tiers 1-4) | Pass 100% of opaque-box requirement-driven E2E tests published by testing track | M4 | Project Pattern / R1-R3 |
-| 17 | Adversarial Coverage Hardening | Tier 5 white-box stress testing and edge-case bug hunting | M4 | Project Pattern |
-| 18 | Raspberry Pi Deployment Sync | Verify deployment scripts and environment sync to Raspberry Pi service | M4 | Survey 3 / R3 |
-| 19 | Pure 100% Trailing Stop Loss Engine | Replace partial trims with 100% position retention, progressive breakeven (+1.5%), cushion (+3.0%), dynamic ATR trail, and native T212 GTC stop synchronization | M4 | User Directive |
-| 20 | Backtest Pure TSL Modernization | Modernize BacktestEngine with pure TSL simulation; verify statistical edge (Sharpe 3.40, PF 6.86, Win Rate 75%) | M4 | R2 / Backtest |
-| 21 | Pluggable Strategy Engine | Abstract `BaseStrategy` Protocol & `StrategyRegistry` for decoupled strategy isolation | M5 | User Directive |
-| 22 | Directional Trend Strategy | DMI (+DI/-DI) polarity gating, 20/50 EMA slope hierarchy, and MACD divergence gating | M5 | User Directive |
-| 23 | Dual-Track Bear Execution | Short inverse 3x ETPs on indices (`QQQS`, `3USS`, `3SES`), 100% Cash Defense for single equities | M5 | User Directive |
-| 24 | Pre-Flight Order Queue Reconciliation | Audit resting broker orders, purge stale market orders (>300s or closed market), deduplicate in-flight orders | M5 | User Directive |
-| 25 | Sole Strategy Standardization | Excise 3-RSI mean reversion and legacy momentum heuristics; standardize active strategy on Directional Trend | M5 | User Directive |
-| 26 | Multi-Provider Waterfall Router | Thread-safe sliding rate-limiting and auto-cooldown across FMP, Tiingo, Polygon.io, Alpha Vantage, Yahoo, Stooq | M6 | System Scaling |
-| 27 | Dynamic ConfigBus & Epoch Tracking | Pinned epoch snapshots (`config_epoch_id`), built-in profiles, and live parameter calibration | M6 | Control Plane |
-| 28 | Web Workbench & API Auth | Browser workbench UI (`/workbench`), bearer token authentication, SSE 1-second telemetry push | M6 | UI/UX |
-| 29 | 1-Click Cloud Runner & Cloudflare | GitHub Actions automated market hours live runner with Cloudflare Quick Tunnel and atomic state persistence | M6 | Cloud Infra |
-| 30 | 566 Automated Test Verification | 100% passing across 566 unit and integration test assertions with zero regressions | M6 | Quality Assurance |
+|---|---|---|---|---|
+| 1 | `MarketDataProvider.get_quote` | Live & synthetic quote retrieval with currency metadata and fallback | M1 | `trading212_client.py` |
+| 2 | Live ETP Pricing in Position Sizing | Query derivative `trading212_ticker` quote & currency before share sizing | M1 | `risk_manager.py` |
+| 3 | LSE GBX Pence Normalization | Divide `GBX` pence by 100 to `GBP` and convert to `EUR` with 20% cap | M1 | `leveraged_universe.py` |
+| 4 | Live Broker Equity in Dashboard | Anchor dashboard equity to `client.get_account_cash().total` & live PnL | M1 | `server.py` |
+| 5 | Extended Technical Indicators | Donchian, Bollinger Bands, Keltner, DMI `+/-DI`, ATR spikes, Kaufman ER | M2 | `trading212_client.py`, `ml/features.py` |
+| 6 | Progressive & Pure TSL Engine | Remove TP limits; native GTC stop + BE (`+1.5%`), Cushion (`+3.0%`), Chandelier & Session Decay | M2-M4 | `position_monitor.py` |
+| 7 | Opaque-Box E2E Suite (201 Tests) | 4-tier requirement-driven E2E suite (`tests/e2e/runner.py`) | M4 | `tests/e2e/` |
+| 8 | Pluggable Strategy Registry | `BaseStrategy` Protocol & `@StrategyRegistry.register` decoupling | M5 | `trading_system/strategies/` |
+| 9 | Pre-Flight Order Reconciliation | Purge stale resting orders (`> 300s` or closed market) & block duplicates | M5 | `orchestrator.py` |
+| 10 | Multi-Provider Waterfall | Rate-limited failover across FMP, Tiingo, Polygon, Alpha Vantage, Yahoo, Stooq | M6 | `multi_provider.py` |
+| 11 | Dynamic `ConfigBus` & Workbench | Epoch snapshots, `balanced`/`conservative`/`momentum_strict` presets, SSE `/stream`, fail-closed auth | M6 | `config_bus.py`, `dashboard/` |
+| 12 | `vwap` & Strategy Diagnostics CLI | Intraday session VWAP strategy (`vwap.py`) + 45 bps friction & choke audit (`diagnose_strategy.py`) | M7 | `strategy_diagnostics.yml` |
+| 13 | `ml_alpha` 5m ONNX Default Engine | 14-feature LightGBM + ONNX opset 12 pipeline fed by `5m` bars (`ACTIVE_STRATEGY="ml_alpha"`) | M7 | `trading_system/ml/`, `scripts/train_ml_alpha.py` |
+| 14 | `Europe/London` DST Cloud Cron | Cloudflare Worker cron (`07:55` & `12:25 Europe/London`) + split GitHub Actions sessions | M8 | `cloudflare-cron/`, `market_runner.yml` |
+| 15 | Automated Read-Only GitHub Pages | Replace Cloudflare/localhost tunnels with sanitized `gh-pages` publishing every ~6m & session close | M8 | `scripts/publish_gh_pages.py`, `workbench.js` |
+
+---
 
 ## Milestones
-| # | Name | Scope | Dependencies | Status |
-|---|------|-------|-------------|--------|
-| M1 | Architectural Discrepancy & Currency Scale Patching | Features 1-6: Live ETP quote retrieval, GBX pence normalization, 20% cap enforcement, dashboard broker cash integration (€4,923.05), and hermetic test fixture fixes | none | COMPLETED |
-| M2 | Multi-Regime Strategy Ensemble & Dynamic Ratchets | Features 7-11: Indicators (Donchian, Bollinger, ATR spikes), 3-regime classifier (Chop, Trending, High-Vol), strategy routing (3-RSI vs Breakout), and progressive trailing stops | M1 | COMPLETED |
-| M3 | Quantitative Backtest Engine & Walk-Forward Validation | Features 12-15, 20: BacktestEngine pure TSL & multi-regime simulation, 120-asset 3x universe evaluation, statistical edge verification (Sharpe >= 1.5, PF >= 1.75, Win Rate >= 60%), 405 unit test zero regression | M2 | COMPLETED |
-| M4 | Final Milestone: 100% E2E Test Pass, Pure TSL & Pi Deployment | Features 16-19: Pass all 201 E2E tests (Tiers 1-4), 100% Pure TSL engine activation, broker order contention elimination, and 24/7 Raspberry Pi deployment | M3, TEST_READY.md | COMPLETED |
-| M5 | Isolated Strategy Engine & Directional Trend Overhaul | Features 21-25: Pluggable strategy architecture, DirectionalTrendStrategy with DMI polarity, dual-track bear shorting, pre-flight order queue reconciliation, full test pass | M4 | COMPLETED |
-| M6 | Multi-Provider Market Data, ConfigBus & Cloud Control Plane | Features 26-30: Multi-provider waterfall, dynamic ConfigBus & profiles, Web Workbench, GitHub Actions 1-click cloud runner, 566 tests 100% pass | M5 | COMPLETED |
+
+| # | Name | Scope | Status |
+|---|---|---|---|
+| M1-M4 | Core Sizing, Multi-Regime Indicators, E2E Suite (201) & Pure TSL | Currency normalization, 20% cap, Pure TSL GTC stops, Raspberry Pi deploy, 201/201 E2E pass | COMPLETED |
+| M5 | Pluggable Strategy Engine & Pre-Flight Order Governance | `BaseStrategy` / `StrategyRegistry`, `DirectionalTrendStrategy`, Dual-Track Bear Shield, order reconciliation | COMPLETED |
+| M6 | Multi-Provider Waterfall, `ConfigBus` & Web Workbench | `MultiProviderRouter`, SQLite WAL `CandleDatabase`, `ConfigBus` epochs, authenticated Workbench UI | COMPLETED |
+| M7 | 5m Intraday Pipeline, `ml_alpha` ONNX Default & Diagnostics | Retired `debate_engine`/`fundamental_agent` stubs & `directional_trend` default; shipped `ml_alpha` 5m ONNX + `diagnose_strategy.py` | COMPLETED |
+| M8 | `Europe/London` DST Sessions, Cloudflare Cron & GitHub Pages | Replaced ephemeral tunnels with `gh-pages` static publishing (`scripts/publish_gh_pages.py`), aligned split sessions to GMT/BST | COMPLETED |
+
+---
 
 ## Interface Contracts
 
-### 1. `MarketDataProvider.get_quote` ↔ `RiskManager` / `Orchestrator`
-- **Method**: `MarketDataProvider.get_quote(symbol: str) -> dict`
-- **Returns**: `{"symbol": str, "price": float, "currency": str, "bid": float, "ask": float, "timestamp": str}`
-- **Fallback**: If offline/sandboxed, generates deterministic quote consistent with candle close.
+### 1. `MarketDataProvider.get_daily_candles` & `get_5m_candles`
+- Fetches `1y` daily context (`get_daily_candles`) and `5d` `5m` intraday bars (`get_5m_candles`, DB fast-path `< 240s` age).
+- `compute_indicators(..., intraday_data=bars_5m)` populates `"timeframe": "5m"` when `>= 20` 5m bars exist (falling back to `"1h"` then `"1d"`).
 
-### 2. Currency Normalization ↔ Position Sizing
-- **Helper**: `LeveragedUniverse.normalize_quote_to_eur(ticker: str, price: float, currency: str) -> float`
-- **Rule**: If `currency == "GBX"` or `ticker in GBX_TICKERS` or `(currency == "GBP" and price > 500)`: price is in pence, divide by 100 to obtain GBP. Convert GBP to EUR using benchmark rate (1.204) or live FX.
-- **Cap**: Position notional `shares * price_eur` $\le 0.20 \times \text{account\_equity\_eur}$.
-- **Verification**: `3GISl_EQ` with quote 7805p on €4,923.05 equity sizes to exactly 10 shares (~€940).
+### 2. Currency Normalization & Position Sizing
+- `LeveragedUniverse.normalize_quote_to_eur(ticker, price, currency)`: converts `GBX` pence (`currency == "GBX"` or `ticker in GBX_TICKERS`) by dividing by 100 to `GBP` and multiplying by EUR/GBP FX.
+- Default sizing budget: `MAX_RISK_PER_TRADE = 0.015` (1.5% risk per trade), `MAX_POSITION_PCT = 0.20` (20% notional equity cap), `MAX_PORTFOLIO_BETA_HEAT = 6.0`, `MAX_SECTOR_POSITIONS = 4`.
 
-### 3. Multi-Provider Router Waterfall Contract
-- **Class**: `MultiProviderRouter` (`trading_system/data/multi_provider.py`)
-- **Waterfall**: `FMP` $\to$ `Tiingo` $\to$ `Polygon.io` $\to$ `Alpha Vantage` $\to$ `Yahoo Direct Chart` $\to$ `Stooq CSV` $\to$ `yfinance`.
-- **Rate-Limiter**: Sliding window tracking timestamps; automatic 60s–120s cooldown upon HTTP 429 without failing caller queries.
+### 3. `ml_alpha` ONNX Inference Contract
+- `FEATURE_NAMES` (`14` ordered scalar features) verified at model load via SHA-256 `feature_hash` (`eb050b642946c55b6884ba22e702dc7ad844ed43353f409b27d679674dfb1aaa`).
+- ONNX Runtime (`CPUExecutionProvider`, `zipmap=False`, opset `12`) returns `(1, 3)` probabilities `[p_cash, p_long, p_short]` with fail-safe `[1.0, 0.0, 0.0]` on latency `> 25ms` or runtime error.
+- Trade gates: `vol_drag_proxy <= 0.05`, winning class probability `>= 0.58`, margin over `p_cash >= 0.15`, `cooldown_bars >= 3`, and `SHORT` restricted to broad indices (`QQQ`, `SPY`, `SMH`, `^NDX`, `^GSPC`, `^STOXX50E`, `3USL`, `QQQ3`).
 
-### 4. 100% Pure Trailing Stop Loss Engine & Broker Synchronization
-- **Complete Elimination of Take Profit Targets (TP1 / TP2 / TP3)**: Static profit targets and partial quantity trims (50%/25%/25%) are fully excised. 100% of shares ride the trend intact without artificial profit caps.
-- **Progressive Ratchet Rules**:
-  - At +1.5% unrealized profit: move Stop Loss to Entry Price (Breakeven Lock — risk-free trade).
-  - At +3.0% unrealized profit: move Stop Loss to Entry Price + 1.5% (Lock Profit Cushion — guaranteed net gain).
-  - Above +3.0% unrealized profit: dynamic ATR Chandelier trail follows peak price ($P_{\text{peak}} - 1.2 \times \text{ATR}$).
-- **Single GTC Stop Protection**: Eliminates broker order contention (`400 Bad Request: 'Selling more equities than owned'`). 100% of shares are protected under a single server-side GTC Stop on Trading 212.
-- **Market Opening Auction Buffer & Drift Gates**: 15-minute execution buffer on market open (08:00–08:15 UTC for EU/LSE, 14:30–14:45 UTC for US), pre-trade spread gate (<1.00%), and overnight price drift gate (<1.50%).
-- **Asymmetric Session Isolation**: Intraday shorts flatten at 16:20 UTC (Winter Time / GMT aware); longs with locked breakeven stops carry overnight.
+### 4. 100% Pure Trailing Stop Loss & Session Close Protocol
+- Initial stop: `2.2 * ATR` (clamped `2.5%`-`8.0%` via `ETP_MIN_SL_PCT`/`ETP_MAX_SL_PCT`) submitted immediately as a single Trading 212 `GOOD_TILL_CANCEL` stop protecting 100% of shares (`PURE_TSL_MODE = True`).
+- Progressive ratchets: `+1.5%` gain -> Breakeven lock (`TSL_HYSTERESIS_ATR_MULT = 0.5`), `+3.0%` gain -> `+1.5%` Profit Cushion + Tenured Runner immunity (`TSL_DECAY_RUNNER_MULT = 2.00`), ATR Chandelier trail (`TSL_ATR_MULTIPLIER = 1.8`), Session-Day Decay (`2.20 - 0.35*(session-1)`, floor `1.15`), Day 4+ stagnancy exit (`< +1.5%`).
+- Asymmetric close cutoff: `SESSION_CLOSE_CUTOFF_UTC = "16:20"` / `16:20 Europe/London` flattens intraday shorts and non-breakeven longs while allowing breakeven-protected longs to hold overnight.
 
-### 5. Backtest Benchmark Targets
-- **Method**: `BacktestResult.meets_benchmark_targets() -> tuple[bool, dict]`
-- **Targets**: `sharpe_ratio >= 1.5`, `profit_factor >= 1.75`, `win_rate >= 60.0`.
-- **Verified Benchmark Performance (Multi-Factor Ensemble with Pure TSL)**:
-  - Sharpe Ratio: **3.40** (Target: $\ge 1.5$)
-  - Profit Factor: **6.86** (Target: $\ge 1.75$)
-  - Win Rate: **75.0%** (Target: $\ge 60.0\%$)
+### 5. Static GitHub Pages Telemetry Snapshot (`gh-pages`)
+- `export_static_github_pages_site(output_dir)` forces `controller_attached = False`, `static_host = True`, `broker_status.runner_status = "GITHUB PAGES (READ-ONLY)"`, sanitizes sensitive keys, and writes `index.html`, `data.json`, `.nojekyll`.
+- Live page polls `./data.json` every 60s without opening `/stream` or exposing write controls.
+
+---
 
 ## Code Layout
-- `trading_system/data/multi_provider.py`: Thread-safe multi-provider waterfall with sliding-window rate limiters.
-- `trading_system/data/trading212_client.py`: `MarketDataProvider` indicators and quote methods.
-- `trading_system/data/leveraged_universe.py`: Curated 3x/5x universe (120+ pairs), currency metadata, and normalization helpers.
-- `trading_system/screener/laya_screener.py`: Screener regime classification, candidate routing, and funnel attribution.
-- `trading_system/strategies/`: Pluggable strategy engine (`base.py`, `registry.py`, `directional_trend.py`, `vwap.py`).
-- `trading_system/agents/technical_agent.py`: Technical analysis regime detection and strategy recommendations.
-- `trading_system/agents/risk_manager.py`: Position sizing with live ETP quote, GBX normalization, 20% cap, directional safety gate.
-- `trading_system/orchestrator.py`: Deterministic 5-step pipeline coordination, pre-flight order queue reconciliation, live quote passing, order execution.
-- `trading_system/execution/position_monitor.py`: Pure 100% Trailing Stop Loss engine, progressive ratchets (+1.5% BE, +3.0% Cushion, ATR trail), native T212 GTC stop synchronization.
-- `trading_system/backtest/engine.py`: Multi-regime backtester, universe batch simulation, benchmark edge verification with Pure TSL.
-- `trading_system/config_bus.py`: Dynamic configuration snapshots, epoch tracking, built-in profiles.
-- `trading_system/dashboard/server.py`: Embedded web workbench, live broker equity anchoring (€4,923.05), EUR dashboard display, and real-time SSE telemetry.
-- `tests/`: Complete unit and opaque-box E2E suites containing **566 automated tests (100% passing)**.
+
+- `trading_system/data/`: `multi_provider.py`, `trading212_client.py`, `leveraged_universe.py` (120 curated pairs), `candle_db.py` (SQLite WAL).
+- `trading_system/ml/`: `features.py` (14 features + schema hash), `labeling.py` (triple-barrier + purged walk-forward splits), `onnx_runner.py`.
+- `trading_system/strategies/`: `base.py`, `registry.py`, `ml_alpha.py` (default), `vwap.py`, `directional_trend.py` (legacy backtest only).
+- `trading_system/screener/`: `laya_screener.py` (`LayaScreener`, `TechnicalFallbackScreener`).
+- `trading_system/agents/`: `risk_manager.py`, `strategy_improvement_agent.py` (standalone audit), `technical_agent.py` (legacy stub).
+- `trading_system/execution/`: `position_monitor.py` (Pure TSL, session decay, asymmetric close, broker GTC stop sync).
+- `trading_system/backtest/`: `engine.py` (historical simulator across `ml_alpha`, `vwap`, `directional_trend`, `both`, `all`).
+- `trading_system/config.py`, `config_schema.py`, `config_bus.py`: 79 schema-validated settings, epoch snapshots, 3 built-in profiles (`balanced`, `conservative`, `momentum_strict`).
+- `trading_system/dashboard/`: `server.py`, `auth.py`, `assets/workbench.js`, `assets/styles.css`.
+- `trading_system/orchestrator.py`: 5-step execution loop, pre-flight reconciliation, `5m` + `1d` ingestion, read-model streaming.
+- `scripts/`: `publish_gh_pages.py`, `diagnose_strategy.py`, `train_ml_alpha.py`, `validate_t212_tickers.py`, `deploy_to_pi.sh`, `fetch_live_state.sh`, `setup_pi.sh`, `trading-bot.service`, `backtest.py`.
+- `cloudflare-cron/` & `.github/`: `cloudflare-cron/src/index.js`, `wrangler.json` (root & nested), `.github/workflows/market_runner.yml`, `.github/workflows/strategy_diagnostics.yml`, `.github/dependabot.yml`.
+- `tests/`: 46 unit/integration modules (`tests/test_*.py`, `605` tests including Node workbench DOM suite) + `tests/e2e/` (`201` opaque-box tests).

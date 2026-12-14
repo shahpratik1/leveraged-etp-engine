@@ -1,5 +1,7 @@
 # Quantitative Strategy Guide: Directional Trend Strategy on 3x Leveraged ETPs
 
+> **Legacy / Non-Default Status**: `directional_trend` was retired from runtime `ACTIVE_STRATEGY` options (`ml_alpha` is the active default on 5-minute bars; `vwap` is the selectable rule alternative; see [strategy-ml-alpha.md](strategy-ml-alpha.md)). `DirectionalTrendStrategy` remains registered in `StrategyRegistry` solely for historical `--backtest-strategy directional_trend` / `all` benchmark comparisons.
+
 > **Mathematical Formulation, Polarity Gating, Multi-Timeframe Hierarchy, and Dual-Track Short Execution**
 
 ---

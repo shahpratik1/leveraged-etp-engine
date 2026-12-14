@@ -1,213 +1,191 @@
 # Operational Manual: Institutional Leveraged Execution & Control Plane
 
-> **Standard Operating Procedures (SOP)** for live broker execution, multi-provider market data routing, 100% Pure Trailing Stop Loss management, Web Workbench control plane, and cloud/edge production runners.
+> **Standard Operating Procedures (SOP)** for Trading 212 connectivity, multi-provider data feeds, `ml_alpha` / `vwap` execution, Pure TSL risk governance, Web Workbench operations, and Cloud (GitHub Actions + Cloudflare Cron + GitHub Pages) / Raspberry Pi deployment.
 
 ---
 
-## 1. Trading 212 API Configuration & Authentication
+## 1. Trading 212 API Configuration & Environment Setup
 
-### 1.1 Environment Setup
-The trading engine communicates with Trading 212's REST API. Configure credentials in your root `.env` file:
+### 1.1 Environment Variables (`.env`)
+Configure credentials and defaults in root `.env` (see [`.env.example`](../.env.example)):
 
 ```ini
-# ── Trading 212 Broker Credentials ──
+# Trading 212 Broker Credentials (HTTP Basic Auth: API_KEY:API_SECRET)
 TRADING212_API_KEY=your_trading212_api_key_here
 TRADING212_API_SECRET=your_trading212_api_secret_here
-USE_LIVE=false                     # 'false' for Practice/Demo account; 'true' for Real Money live trading
+USE_LIVE=false                      # 'false' = Demo/Practice API; 'true' = Real Money Live API
 
-# ── Quantitative Risk Management ──
-DEFAULT_ACCOUNT_EQUITY=10000.0     # Baseline equity fallback if broker API offline
-MAX_RISK_PER_TRADE=0.005           # 0.5% max capital risk per trade
-MAX_POSITION_PCT=0.20              # 20.0% max portfolio exposure per position
-MAX_PORTFOLIO_BETA_HEAT=6.0        # Combined portfolio beta leverage limit
-DAILY_MAX_DRAWDOWN_PCT=0.02        # 2.0% daily circuit breaker limit
+# Strategy Selection ('ml_alpha' default; 'vwap' alternative)
+ACTIVE_STRATEGY=ml_alpha
 
-# ── Session & Timing Protocols (UTC) ──
-SESSION_CLOSE_CUTOFF_UTC=16:20     # 16:20 UTC Asymmetric Session Gap Evacuation
-OPENING_AUCTION_BUFFER_MINUTES=15  # 15-minute opening auction spread settlement buffer
-ENTRY_EARNINGS_BLACKOUT_DAYS=2.0   # 48-hour earnings blackout window
+# Quantitative Risk & Session Parameters (overrides Settings defaults)
+DEFAULT_ACCOUNT_EQUITY=10000.0
+MAX_RISK_PER_TRADE=0.015            # 1.5% capital risk per trade
+MAX_POSITION_PCT=0.20               # 20.0% max portfolio allocation per position
+MAX_PORTFOLIO_BETA_HEAT=6.0         # Combined beta-weighted leverage limit
+DAILY_MAX_DRAWDOWN_PCT=0.02         # 2.0% daily drawdown circuit breaker
+SESSION_CLOSE_CUTOFF_UTC=16:20      # Asymmetric session close target (also checks 16:20 Europe/London)
+ENTRY_EARNINGS_BLACKOUT_DAYS=2.0    # 48h earnings blackout window
+
+# Leverage Controls
+USE_LEVERAGED_3X=true
+ENABLE_CRYPTO_3X=true
+ENABLE_COMMODITIES_3X=true
+ENABLE_5X_LEVERAGE=false            # Set 'true' to enable 5x promotion on the 8 qualifying universe pairs
+PREFER_5X_LEVERAGE=false
+MAX_LEVERAGE=3                      # Auto-synced to 5 when ENABLE_5X_LEVERAGE=true without explicit MAX_LEVERAGE
+
+# Workbench HTTP Server & Auth (Fail-closed)
+DASHBOARD_HOST=127.0.0.1
+DASHBOARD_PORT=8888                 # CI & Pi service explicitly pass --dashboard-port 8080
+DASHBOARD_AUTH_TOKEN=               # >= 16 chars; blank auto-generates 0600 data/.dashboard_token
+PANIC_FLATTEN_TOKEN=
 ```
 
 ### 1.2 Required Broker API Key Scopes
-When generating your API key in the Trading 212 app (`Settings > API`):
-- **Orders**: `Read` & `Write` *(Required to place spot buy entries and native broker GTC stop-loss orders)*.
-- **Metadata / Instruments**: `Read` *(Required to query ticker mappings, exchange hours, minimum order quantities, and currency codes)*.
-- **Account Data / Portfolio**: `Read` *(Required to read live portfolio cash, unrealized P&L, and open positions)*.
+In Trading 212 (`Settings > API`), enable:
+* **Orders (`Read` & `Write`)**: Submit spot entries (`POST /equity/orders/market`) and server-side GTC stops (`POST /equity/orders/stop`), cancel stale resting orders, and inspect open orders.
+* **Metadata / Instruments (`Read`)**: Fetch ticker mappings, exchange schedules, minimum trade sizes, and currencies.
+* **Account Data / Portfolio (`Read`)**: Read live account cash/equity, unrealized P&L, and open positions.
 
-### 1.3 Broker Quota Management & Rate Limiting
-Trading 212 enforces rate limits across its REST API:
-- **Order Placement**: Kept $\le 1$ order per second.
-- **Position & Portfolio Inquiries**: Sliding rate-limiting managed by `Trading212Client` with persistence in `.t212_rate_limit.json`.
-- **429 Handling**: Automatic interception of HTTP `429 Too Many Requests`, parsing `Retry-After` headers and applying jittered exponential backoff.
-- **Pre-Flight Order Queue Reconciliation**: At the start of every cycle, `Orchestrator.reconcile_pending_orders()` audits resting broker orders. Stale market orders ($> 300\text{s}$ old or submitted while exchange is closed) are automatically cancelled, and duplicate entries for in-flight tickers are suppressed.
+### 1.3 Broker Quota & Pre-Flight Order Hygiene
+* **Inter-Call Pacing**: `RATE_LIMIT_INTER_CALL_DELAY = 1.25s`, plus per-endpoint sliding windows persisted in `.t212_rate_limit.json`.
+* **HTTP 429 Handling**: Parses `Retry-After` and backs off automatically without crashing the monitor loop.
+* **Pre-Flight Reconciliation**: Every scan cycle starts with `Orchestrator.reconcile_pending_orders()`, canceling resting market orders older than `300s` (or placed outside market hours) and deduplicating `in_flight_tickers`.
 
 ---
 
-## 2. Multi-Provider Market Data Waterfall Configuration
+## 2. Multi-Provider Market Data Waterfall & Candle Cache
 
-The engine uses a thread-safe **MultiProviderRouter** waterfall with per-provider sliding-window rate limiters, auto-cooldown on rate limits, and keyless public fallback.
-
-### 2.1 Provider Configuration (`.env`)
+### 2.1 Optional Market Data API Keys (`.env`)
 ```ini
-# Optional API keys for premium providers (with zero-config fallback to keyless feeds)
-FMP_API_KEY=your_fmp_api_key           # Financial Modeling Prep (250 req/day free)
-TIINGO_API_KEY=your_tiingo_api_key     # Tiingo (500 req/day, 50/hr free)
-POLYGON_API_KEY=your_polygon_api_key   # Polygon.io (5 req/min free)
-ALPHA_VANTAGE_API_KEY=your_av_api_key  # Alpha Vantage (5 req/min, 25/day free)
+FMP_API_KEY=your_fmp_key            # Daily & 5m/1h intraday + earnings (30/min, 250/day)
+TIINGO_API_KEY=your_tiingo_key      # Daily & quotes (50/hr, 500/day)
+POLYGON_API_KEY=your_polygon_key    # Daily, 5m/1h intraday & quotes (5/min, 1000/day)
+ALPHA_VANTAGE_API_KEY=your_av_key   # Daily & earnings fallback (5/min, 25/day)
+FINNHUB_API_KEY=                    # Optional Finnhub token
 ```
 
-### 2.2 Waterfall Priority & Auto-Cooldown
-1. **Tier 1 (Direct API Keys)**: Queries `FMP` $\to$ `Tiingo` $\to$ `Polygon.io` $\to$ `Alpha Vantage`.
-2. **Rate Limit / 429 Trip**: If any provider exhausts its quota or encounters an HTTP 429, the router immediately places that provider into cooldown (60–120 seconds) and cascades seamlessly to the next tier without stalling the execution scan.
-3. **Tier 2 (Keyless Direct Fallback)**: If API keys are absent or exhausted, the router seamlessly queries:
-   - **Direct Yahoo Chart API** (fast JSON OHLCV)
-   - **Stooq CSV Feed** (direct EOD/intraday historical bars)
-   - **yfinance client** (resilient historical candle extraction)
-4. **SQLite WAL Persistence**: Ingested candles are stored in `data/candles.db` using SQLite with Write-Ahead Logging (`PRAGMA journal_mode=WAL`). Incremental delta sync checks `MAX(timestamp)` and fetches only new bars, cutting network load by 90%+.
+### 2.2 Waterfall Cascades & SQLite WAL Storage
+* **Daily Candles (`1y`)**: `FMP -> Tiingo -> Polygon.io -> Alpha Vantage` -> keyless `Yahoo Direct Chart -> Stooq CSV -> yfinance`.
+* **Intraday `5m` / `1h` Candles (`5d`)**: `FMP -> Polygon.io` -> keyless `Yahoo Chart -> yfinance`.
+* **Live Spread / Quotes**: `Polygon.io -> FMP -> Tiingo` -> Yahoo 1m/fast_info -> underlying proxy spread (`4.0x` Milan/exotic, `1.5x` others).
+* **SQLite WAL Cache (`data/candles.db`)**: `CandleDatabase` stores OHLCV bars in `WAL` mode (`busy_timeout=15000`). On `5m` queries, bars `< 240s` old return directly from SQLite with zero external HTTP calls; daily queries hit cache immediately when `latest_date >= today_utc` or perform a `5d` delta refresh.
 
 ---
 
-## 3. Hybrid Broker Execution & 100% Pure Trailing Stop Loss (TSL)
+## 3. Broker Execution & 100% Pure Trailing Stop Loss (TSL)
 
-### 3.1 Order Contention Elimination: Why 0% TP Limits
-On Trading 212 Invest accounts, submitting a Take Profit Limit order locks the underlying shares. Placing a concurrent Stop Loss order on the same shares results in `400 Bad Request: 'Selling more equities than owned'`. Furthermore, capping winners at arbitrary static multiples (+1.0R / +2.0R) prematurely curtails high-beta momentum trends.
+### 3.1 Why 0% Take-Profit Limits (`PURE_TSL_MODE = True`)
+On Trading 212 Invest spot accounts, placing a limit sell order locks shares and causes subsequent stop orders on the same shares to fail (`400 Bad Request: 'Selling more equities than owned'`). By disabling TP limit orders and protecting 100% of shares with a single server-side `GOOD_TILL_CANCEL` stop, trends run un-capped while broker stop protection stays active 24/7.
 
-The system enforces **100% Pure Trailing Stop Loss**:
-- **Zero Take Profit Limit Orders**: No competing limit orders are ever placed.
-- **100% Position Quantity Intact**: The entire position rides the trend to capture outlier right-tail distribution gains (+20% to +50%+).
-- **Single Monotonic Server-Side GTC Stop**: A single native Stop Order (`POST /equity/orders/stop`) is registered on Trading 212 servers immediately upon entry fill, updating monotonically upward.
-
-### 3.2 Progressive TSL Ratchet Lifecycle
+### 3.2 Progressive Ratchet & Session-Day Decay Lifecycle
 
 ```
-Trade Entry Fill
-     │
-     ├──► 1. Immediate Native Broker GTC Stop Loss (POST /equity/orders/stop)
-     │       └── Distance: Entry - 2.2 * ATR (clamped between 2.5% and 8.0%)
-     │
-     ├──► 2. Phase 1: Breakeven Lock (+1.5% Unrealized Gain)
-     │       └── Stop ratcheted to Entry Price (Downside risk becomes 0.00%)
-     │
-     ├──► 3. Phase 2: Profit Cushion Lock (+3.0% Unrealized Gain)
-     │       └── Stop ratcheted to Entry + 1.5% (Guarantees +1.5% net profit minimum)
-     │
-     ├──► 4. Phase 3: Dynamic ATR Chandelier Trail (> +3.0% Gain)
-     │       └── Stop continuously tracks: P_peak - (1.2 * ATR)
-     │       └── Stops only ratchet upward on new price highs; never loosen
-     │
-     ├──► 5. Session-Day Decay & Zero-Alpha Evacuation
-     │       └── For stagnant trades: ATR distance tightens by 0.35x ATR per session
-     │       └── Liquidates exposure after 4 stagnant sessions (Zero-Alpha exit)
-     │       └── Tenured Runner Immunity: Positions >= +3.0% profit are exempt
-     │
-     └──► 6. Exit Execution
-             └── 100% of position liquidated when price touches the tightened broker GTC stop
+Entry Fill (Spot Market Buy Q > 0)
+  │
+  ├──► 1. Initial Broker GTC Stop (POST /equity/orders/stop)
+  │       └── 2.2 * ATR (clamped 2.5% to 8.0% via ETP_MIN_SL_PCT / ETP_MAX_SL_PCT)
+  │       └── MIN_HOLD_SECONDS = 120s minimum guard before monitor exit overrides
+  │
+  ├──► 2. Phase 1: Breakeven Lock (+1.5% Unrealized Gain)
+  │       └── Stop moves to entry_price (with TSL_HYSTERESIS_ATR_MULT = 0.5 deadband)
+  │
+  ├──► 3. Phase 2: Profit Cushion & Runner Immunity (+3.0% Unrealized Gain)
+  │       └── Stop locks entry_price * 1.015 (+1.5% profit minimum)
+  │       └── Exempts position from Session-Day Time Decay (TSL_DECAY_RUNNER_MULT = 2.00)
+  │
+  ├──► 4. Phase 3: Chandelier & Session-Day Decay
+  │       └── Active trail uses TSL_ATR_MULTIPLIER = 1.8
+  │       └── Stagnant positions tighten across exchange days:
+  │           day1 2.20 - 0.35 * (session_count - 1), floor 1.15 ATR
+  │
+  └──► 5. 16:20 Europe/London Asymmetric Close Protocol
+          ├── All inverse SHORT ETPs flatten unconditionally (INVERSE_INTRADAY_FLATTEN)
+          ├── Positions with earnings <= 24h flatten (EARNINGS_BLACKOUT_EXIT)
+          ├── Day 4+ stagnant trades < +1.5% flatten (ZERO_ALPHA_EVACUATION)
+          ├── Longs below Breakeven flatten (ASYMMETRIC_SESSION_EXIT)
+          └── Breakeven-protected Longs carry overnight
 ```
 
 ---
 
-## 4. Leverage Governance: 3x vs 5x ETP Mechanics
+## 4. Strategy Modes, Leverage & Currency Rules
 
-### 4.1 European UCITS Regulatory Framework
-Under European PRIIPs/UCITS rules:
-- **Single-Stock ETPs (GraniteShares & Leverage Shares)**: Capped at **3x leverage** (e.g., `3LVEl_EQ` for NVIDIA, `3LTEl_EQ` for Tesla, `3APEl_EQ` for Apple).
-- **Broad Market Indices & Commodities**: Institutional **5x leverage** is permitted on Trading 212 (e.g., `QQQ5l_EQ` for Nasdaq 100, `SP5Yl_EQ` for S&P 500, `GLD5l_EQ` for Gold, `TLT5l_EQ` for 20+ Year Treasuries).
-- **5x Leverage Priority Policy**: When 5x leverage is available for an index or commodity asset, 5x leverage takes precedence over 3x leverage (`available_leverage=[5]`).
+### 4.1 Registered Strategies
+* **`ml_alpha` (Default)**: Evaluates 14 zero-lookahead features (`trading_system/ml/features.py`, computed on `5m` bars when `>= 20` 5m bars exist) via `models/ml_alpha_v1.onnx`. Enforces `ML_MAX_VOL_DRAG_CUTOFF = 0.05`, `ML_MIN_CONFIDENCE = 0.58`, `ML_MIN_EDGE_MARGIN = 0.15`, `ML_COOLDOWN_BARS = 3`, and Dual-Track Bear Shield.
+* **`vwap` (Selectable Alternative)**: Intraday session VWAP breakout/breakdown requiring `ADX >= 18.0`, VWAP distance in `[0.1%, 3.5%]`, `sma200` & `ema20 > ema50` daily trend alignment, earnings `> 2.0d`, and Dual-Track Bear Shield.
+* **`directional_trend` (Legacy Backtest Only)**: Retained in `StrategyRegistry` for `--backtest-strategy` comparisons; blocked from `CONFIG_SCHEMA["ACTIVE_STRATEGY"]`.
 
-### 4.2 Spot ETP Mechanics (Zero Borrow Fees & Spot-Only Execution)
-- On Trading 212 Invest, all orders are spot equity purchases ($Q > 0$).
-- **Long Market Exposure**: Executed by buying spot 3x/5x Long ETPs (`QQQ3l_EQ`, `3USLl_EQ`, `3LVEl_EQ`).
-- **Short Market Exposure**: Executed by buying spot 3x Inverse Short ETPs (`QQQSl_EQ`, `3USSl_EQ`, `3SESl_EQ`).
-- **Zero CFD Financing Fees**: Because positions are spot shares, there are zero overnight borrow or swap fees (saving 8%–15% annualized drag).
-- **Dual-Track Bear Shield**: Broad market indices are shorted via inverse ETPs during downtrends. Single tech equities route to **100% Cash Defense** to eliminate violent short-squeeze risk.
-
-### 4.3 Volatility Decay Mathematics ($ADX \ge 18.0$)
-Leveraged products rebalance daily, subjecting capital to compounding volatility drag ($-\frac{1}{2} L^2 \sigma^2$).
-- In choppy sideways regimes ($\text{ADX} < 18.0$), the system strictly stays in **100% Cash Defense**.
-- Entries require verified trend momentum ($\text{ADX} \ge 18.0$ with $+DI > -DI$ for longs and positive 20 EMA slope).
-
-### 4.4 Currency Normalization (LSE Pence GBX to EUR/USD Base)
-- LSE quotes in British Pence (`GBX` / `p`) are divided by 100 to convert to GBP, then normalized to account base currency (EUR) before calculating position sizing.
-- Maximum notional position cap is enforced: $\text{Notional} \le 0.20 \times \text{Account Equity}$.
+### 4.2 Universe, 3x vs 5x Promotion & `GBX` Scaling
+* **Curated Universe (`120` pairs)**: `101 EUR`, `7 GBX`, `6 GBP`, `6 USD`. Validate mappings against Trading 212 instruments cache with:
+  ```bash
+  ./venv/bin/python3 scripts/validate_t212_tickers.py
+  ```
+* **Optional `5x` ETPs (`ENABLE_5X_LEVERAGE=true`)**: Only **8** pairs support 5x leverage (`QQQ` `5QQEl_EQ`/`SQQEl_EQ`, `SPY` `5SPEl_EQ`/`SSPEl_EQ`, `GLD` `GLD5a_EQ`, `TLT` `TLT5d_EQ`/`5STLd_EQ`, `MAGS` `MAG7m_EQ`, plus `^GDAXI`, `^FTSE`, `^STOXX50E`). Single equities remain 3x UCITS-capped.
+* **LSE Pence (`GBX`) Conversion**: `normalize_quote_to_eur()` divides pence quotes by `100` to `GBP` and converts to `EUR` prior to enforcing `<= 20%` position cap.
 
 ---
 
-## 5. Risk Management: The 9 Non-Negotiable Safety Gates
+## 5. Risk Management Gates
 
-Before any order is dispatched, `RiskManager` asserts 9 deterministic safety gates:
-
-1. **Daily Drawdown Circuit Breaker (-2.0%)**: If portfolio equity drops $\ge 2.0\%$ from session start, system halts all new order submissions for 24 hours.
-2. **15-Minute Market Opening Auction Settlement Buffer**: Blocks trade entry during 08:00–08:15 UTC (LSE/European open) and 14:30–14:45 UTC (US open) while opening auctions uncross and spreads normalize.
-3. **Pre-Trade Bid-Ask Spread Gate (< 1.00%)**: Rejects execution if live broker bid-ask spread exceeds $1.00\%$, eliminating adverse fill slippage.
-4. **Stale Overnight Price Drift Gate (< 1.50%)**: Validates live quote against candidate setup price. If price has drifted $> 1.50\%$, order is rejected. If $\le 1.50\%$, entry and stop levels are recalibrated to the live quote.
-5. **Stop Invariant Protection Gate**: Strictly asserts $P_{\text{stop}} < P_{\text{bid}}$ for long spot holdings, preventing inverted stops from triggering instant market liquidations.
-6. **Pre-Trade Earnings Blackout Gate (48 Hours)**: Rejects trades if company earnings are scheduled within $\le 48\text{ hours}$ (eliminates binary earnings-gap risk).
-7. **Direction Integrity Safety Gate**: Validates that a `SHORT` signal maps to an inverse short ETP. Forbids buying a Long ETP on a Short signal. Rejects trade if no inverse ETP exists.
-8. **Synthetic Market Data Gate**: Intercepts and blocks live broker execution if incoming price feeds were generated synthetically.
-9. **16:20 UTC Asymmetric Session Gap Protocol**:
-   - Liquidates all 3x Inverse Short ETPs at 16:20 UTC (10 minutes before LSE close) to prevent overnight compounding drag.
-   - Liquidates any Long positions that have not reached Breakeven (+1.5% gain).
-   - Long positions with locked Breakeven stops are permitted to carry overnight.
+Before submitting any live order, `RiskManager` & `Orchestrator` enforce:
+1. **Daily Drawdown Circuit Breaker (`-2.0%`)**: Halts new entry placement if daily equity falls `>= 2.0%`.
+2. **15-Minute Opening Auction Buffer**: Blocks non-crypto orders during the first 15 minutes after exchange open (`08:00-08:15 Europe/London` for LSE/EU, `09:30-09:45 ET` / `14:30-14:45 UTC` for US).
+3. **Real-Time Bid-Ask Spread Gate (`<= 1.50%` & Spread/SL `<= 50%`)**.
+4. **Stale Overnight Drift Gate (`<= 1.50%`)**: Rejects entry if live quote drifted `> 1.50%` from candidate setup; otherwise recalibrates stop distance to live price.
+5. **Stop Invariant Guard**: Verifies `stop_loss < bid` (or current price) on spot entries.
+6. **Earnings Blackout Gate (`<= 48h` entry gate, `<= 24h` exit blackout)**.
+7. **Direction Integrity & Dual-Track Gate**: Requires inverse ETP for `SHORT` signals; forbids inverse shorting on single equities.
+8. **Synthetic Data Gate**: Aborts live execution if candle provider returned synthetic fallback data.
+9. **Exchange Session Hours, Loss Cooldown (`3600s`), Sector (`<= 4`) & Beta Heat (`<= 6.0`)**.
 
 ---
 
-## 6. Web Workbench & Live Radar Operations
+## 6. Web Workbench & Live Monitor Operations
 
-### 6.1 Accessing the Live Telemetry Server
-The orchestrator hosts an embedded multi-threaded HTTP server on port 8080 (or 8888):
-- **Live Workbench UI**: `http://localhost:8080/workbench`
-- **Classic Signals Dashboard**: `http://localhost:8080/signals_dashboard.html`
-- **Real-Time Telemetry Stream**: `GET /api/live` (1-second Server-Sent Events push)
-- **Fast-Cached Data API**: `GET /api/data` (Active trades, broker balance, funnel attribution)
+### 6.1 Local / Pi Authenticated Control Workbench
+* Open `http://localhost:8888/` locally (or `http://localhost:8080/` when `--dashboard-port 8080` is passed).
+* **Routes**: `/` (HTML Workbench UI), `/api/data` (`/data.json`), `/api/schema/config`, `/api/config`, SSE `/stream` (`/api/stream`, `/events` with 10s heartbeat).
+* **Authentication (Fail-Closed)**: Mutating `POST` routes (`/api/config/preview`, `/api/config`, `/api/params`, `/api/positions/*/re-epoch`, `/api/panic`, `/api/resume`) require Bearer token authentication (`DASHBOARD_AUTH_TOKEN` -> `PANIC_FLATTEN_TOKEN` -> auto-generated `0600` file `data/.dashboard_token`). Unlock from the header **Locked (Read-Only)** button or send `Authorization: Bearer <token>`.
+* **View Modes & Profiles**: Switch between **Simple Mode** (`ml_alpha`/`vwap`, Risk tiers `0.75%`/`1.5%`/`2.0%`) and **Advanced Mode** (`79` schema parameters, Decision Funnel deep links, profiles `balanced`, `conservative`, `momentum_strict`). Note changing `ACTIVE_STRATEGY` marks `pending_restart_keys` until engine restart (`reload_mode="restart_required"`).
 
-### 6.2 Token Authentication
-When `DASHBOARD_AUTH_ENABLED=true` in `.env`:
-- API and Workbench endpoints require bearer token authentication.
-- Provide token via URL parameter (`?token=your_secret_token`) or HTTP header (`Authorization: Bearer your_secret_token`).
-- Failed authentication attempts are rate-limited to prevent brute-force attacks.
-
-### 6.3 Dynamic Configuration Bus (`ConfigBus`)
-Operators can inspect and recalibrate parameters dynamically without restarting the engine:
-- **Built-in Profiles**: Switch between `default`, `conservative`, `aggressive`, and `benchmark`.
-- **Config Epochs**: Every parameter change increments `config_epoch_id`. In-flight positions maintain their entry epoch rules unless explicitly migrated.
-- **Decision Funnel Attribution**: Visualizes candidates passing/failing each stage of the quantitative pipeline, with deep links to the responsible configuration keys.
+### 6.2 GitHub Pages Read-Only Monitor (`gh-pages`)
+* URL: **[https://shahpratik1.github.io/leveraged-etp-engine/](https://shahpratik1.github.io/leveraged-etp-engine/)**
+* GitHub repository **Settings -> Pages** must deploy from branch **`gh-pages`**, folder **`/ (root)`**.
+* While GitHub Actions runs, [`scripts/publish_gh_pages.py`](../scripts/publish_gh_pages.py) refreshes `index.html`, `data.json`, and `.nojekyll` every 360 seconds and at session close. The page auto-polls `./data.json` every 60s in strict read-only mode (no secrets or broker write actions exposed).
 
 ---
 
 ## 7. Production Deployment Topologies
 
-### Option A: 1-Click GitHub Actions Cloud Runner ⭐ *(Recommended)*
-Run the entire engine in GitHub's cloud infrastructure during London Stock Exchange market hours:
-
-1. In GitHub, navigate to **Actions** $\to$ **[Trading 212 Market Hours Live Runner](.github/workflows/market_runner.yml)**.
-2. Click **Run workflow**.
-3. Select parameters:
-   - **Duration**: `270` minutes (Morning session) or `245` minutes (Afternoon session).
-   - **USE_LIVE**: Set via repository secrets / inputs (`false` for Demo, `true` for Live).
-4. View the run logs to locate your public **Cloudflare Live Dashboard URL** (`https://xxx.trycloudflare.com`) to monitor live trades securely from any device.
+### Option A: Cloudflare Worker Cron + GitHub Actions Split Sessions *(Recommended)*
+1. Configure GitHub repository secrets (`TRADING212_API_KEY`, `TRADING212_API_SECRET`, plus optional market-data and `TELEGRAM_*` / `DISCORD_WEBHOOK_URL`).
+2. Deploy [`cloudflare-cron/`](../cloudflare-cron/README.md) with `GITHUB_PAT`. It dispatches `market_runner.yml` automatically at **07:55** and **12:25 `Europe/London`** (Mon-Fri, GMT/BST aware).
+3. For manual triggers: **Actions -> Trading 212 Market Hours Live Runner -> Run workflow** (`strategy`: `ml_alpha`/`vwap`, `use_live`: `false`/`true`, `duration_minutes`: `270` auto-cuts off at `12:20` or `16:35 Europe/London`).
+4. For cloud backtests & edge audits: **Actions -> Strategy Diagnostics & Edge Audit -> Run workflow**.
 
 ### Option B: 24/7 Raspberry Pi 5 Linux Daemon
-Deploy to a dedicated local physical runner (e.g., Raspberry Pi 5 on Debian 13 arm64):
-
 ```bash
-# 1. Automated deployment and service restart
+# 1. Rsync code & restart systemd daemon (preserves remote .env, active_trades.json, data/)
 ./scripts/deploy_to_pi.sh
 
-# 2. Check service status
-ssh pi "sudo systemctl status trading-bot.service"
+# 2. Inspect daemon & logs on trading212-pi
+ssh shahpratik11@trading212-pi.local "sudo systemctl status trading-bot"
+ssh shahpratik11@trading212-pi.local "tail -f /home/shahpratik11/modest-bose/trading_bot.log"
 
-# 3. View live systemd logs
-ssh pi "sudo journalctl -u trading-bot.service -f"
-
-# 4. Fetch live state back to local workstation for offline audit
+# 3. Pull live state files to local machine
 ./scripts/fetch_live_state.sh
 ```
 
-### Option C: Local CLI Runner
+### Option C: Local CLI Runner & Diagnostics
 ```bash
-# Paper trading / dry-run mode
-python3 -m trading_system.orchestrator --dry-run
+# Dry-run paper simulation (default ml_alpha)
+./venv/bin/python3 -m trading_system.orchestrator --strategy ml_alpha --dry-run
 
-# Live automated trading engine
-python3 -m trading_system.orchestrator --interval 5 --monitor-interval 10 --dashboard-port 8080
+# Live engine + Workbench on port 8080
+./venv/bin/python3 -m trading_system.orchestrator --strategy ml_alpha --interval 5 --monitor-interval 10 --dashboard-port 8080
+
+# Friction-adjusted strategy audit (45 bps default)
+./venv/bin/python3 scripts/diagnose_strategy.py --backtest-symbol QQQ --backtest-period 1y --strategy-filter ml_alpha
 ```

@@ -1,288 +1,279 @@
-# ⚡ Quantitative 3x & 5x Leveraged Trading Engine
+# Quantitative 3x & 5x Leveraged Trading Engine
 
-[![Tests: 566/566 Passing](https://img.shields.io/badge/Tests-566%2F566%20Passing-emerald?style=for-the-badge&logo=pytest)](https://github.com/shahpratik1/leveraged-etp-engine)
+[![Unit Tests: 605 Passing](https://img.shields.io/badge/Unit_Tests-605%20Passing-emerald?style=for-the-badge&logo=pytest)](https://github.com/shahpratik1/leveraged-etp-engine)
+[![E2E Tests: 201/201 Passing](https://img.shields.io/badge/E2E_Tests-201%2F201%20Passing-emerald?style=for-the-badge)](TEST_READY.md)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue?style=for-the-badge&logo=python)](https://python.org)
-[![Broker: Trading 212](https://img.shields.io/badge/Broker-Trading%20212%20Invest%20Spot-indigo?style=for-the-badge)](https://trading212.com)
-[![Strategy: Directional Trend](https://img.shields.io/badge/Strategy-Directional%20Trend%20%2B%20DMI-teal?style=for-the-badge)](docs/PROFITABILITY_AND_STRATEGY_GUIDE.md)
+[![Broker: Trading 212](https://img.shields.io/badge/Broker-Trading%20212%20Spot%20ETPs-indigo?style=for-the-badge)](https://trading212.com)
+[![Strategy: ML Alpha 5m ONNX](https://img.shields.io/badge/Strategy-ML%20Alpha%205m%20%7C%20VWAP-teal?style=for-the-badge)](docs/strategy-ml-alpha.md)
 [![Execution: 100% Pure TSL](https://img.shields.io/badge/Execution-Native%20GTC%20Stop%20%2B%20TSL-green?style=for-the-badge)](docs/PROFITABILITY_AND_STRATEGY_GUIDE.md)
-[![Market Data: Multi--Provider](https://img.shields.io/badge/Market%20Data-FMP%20%7C%20Tiingo%20%7C%20Polygon%20%7C%20Yahoo-orange?style=for-the-badge)](docs/PROFITABILITY_AND_STRATEGY_GUIDE.md)
+[![Live Monitor: GitHub Pages](https://img.shields.io/badge/Live_Monitor-GitHub%20Pages-0969da?style=for-the-badge&logo=github)](https://shahpratik1.github.io/leveraged-etp-engine/)
 
-An institutional-grade quantitative algorithmic trading engine engineered specifically for **3x and 5x leveraged Exchange-Traded Products (ETPs)** on **Trading 212**. 
+An institutional quantitative algorithmic trading engine engineered for **3x and optional 5x leveraged Exchange-Traded Products (ETPs)** on **Trading 212 Invest (Spot)**.
 
-Operates a deterministic **5-step quantitative pipeline** with mathematical volatility-decay avoidance, native server-side broker GTC stop protection, progressive trailing stop ratchets, multi-provider rate-limited data feeds, real-time Web Workbench telemetry, and an automated **1-click GitHub Actions cloud runner**.
+Operates a deterministic **5-step quantitative pipeline** powered by a **`ml_alpha` LightGBM/ONNX 5-minute intraday classifier** (with `vwap` session trend fallback), mathematical volatility-decay containment, native broker-side GTC stops, progressive trailing-stop ratchets (`PURE_TSL_MODE`), multi-provider waterfall market data, automated **Cloudflare Worker Cron -> GitHub Actions split sessions** (`Europe/London` DST-aware), and a live **read-only GitHub Pages Monitor** at **[shahpratik1.github.io/leveraged-etp-engine](https://shahpratik1.github.io/leveraged-etp-engine/)**.
 
 ---
 
-## 🏛️ System Architecture
+## Live Telemetry Monitor (GitHub Pages)
+
+* **Public Read-Only Dashboard**: **[https://shahpratik1.github.io/leveraged-etp-engine/](https://shahpratik1.github.io/leveraged-etp-engine/)**
+* Hosted automatically on the `gh-pages` branch (`index.html`, `data.json`, `.nojekyll`) via [`scripts/publish_gh_pages.py`](scripts/publish_gh_pages.py).
+* While [`.github/workflows/market_runner.yml`](.github/workflows/market_runner.yml) runs on GitHub Actions, the runner binds the embedded workbench server to `127.0.0.1:8080` and publishes sanitized telemetry snapshots to `gh-pages` every **360 seconds** (~6 minutes) plus at session close.
+* In GitHub Pages mode (`isStaticSiteMode()`), `workbench.js` disables `EventSource` and write actions and polls `./data.json` every **60 seconds**. Local/Pi operators still retain the full authenticated interactive Control Workbench (`http://localhost:8888` by default, or `:8080` under `scripts/trading-bot.service`) with SSE `/stream`.
+
+---
+
+## System Architecture
 
 ```mermaid
 flowchart TD
+    subgraph CLOUD["Automated Cloud Schedule (Europe/London DST)"]
+        CF["Cloudflare Worker Cron\n55 6,7 & 25 11,12 MON-FRI\nFilters to 07:55 & 12:25 London"] -->|workflow_dispatch| GHA["GitHub Actions: market_runner.yml\nMorning 07:50-12:20 / Afternoon 12:20-16:35 London"]
+    end
+
     subgraph S1["1. Market Check & Pre-Flight Reconciliation"]
-        B1[Trading 212 Auth & Connectivity] --> B2[Live Account Cash & Equity]
-        B2 --> B3{Daily Drawdown < -2.0%?}
-        B3 -->|Yes| HALT[Circuit Breaker Trip\n24h Entry Halt]
-        B3 -->|No| RECON[Pre-Flight Order Queue Reconciliation\nPurge Stale Orders > 300s & Deduplicate In-Flight]
+        GHA --> B1["Trading212Client Auth & Live Cash"]
+        B1 --> B3{"Daily Drawdown >= 2.0%?"}
+        B3 -->|Yes| HALT["Circuit Breaker Trip\nHalt New Entries"]
+        B3 -->|No| RECON["Pre-Flight Order Reconciliation\nPurge Stale Orders > 300s & Deduplicate In-Flight"]
         RECON --> S2["2. Ingest Candles"]
     end
 
-    subgraph S2["2. Multi-Provider Market Data Ingestion"]
-        MP[MultiProviderRouter\nSliding Rate Limiter & Auto-Cooldown]
-        MP --> P1[FMP]
-        MP --> P2[Tiingo]
-        MP --> P3[Polygon.io]
-        MP --> P4[Alpha Vantage]
-        MP --> P5[Keyless: Direct Yahoo Chart & Stooq CSV]
-        P1 & P2 & P3 & P4 & P5 --> CDB[(Persistent CandleDatabase SQLite)]
+    subgraph S2["2. Multi-Provider Data Ingestion (1y Daily + 5d 5m)"]
+        MP["MultiProviderRouter\nSliding Rate Limiter & 429 Cooldown"]
+        MP -->|Daily| D1["FMP -> Tiingo -> Polygon -> Alpha Vantage"]
+        MP -->|5m / 1h Intraday| I1["FMP -> Polygon -> Yahoo Chart -> yfinance"]
+        D1 & I1 --> CDB[("SQLite WAL CandleDatabase\ndata/candles.db (Delta Sync)")]
     end
 
-    subgraph S3["3. Pluggable Quantitative Strategy Screen"]
-        CDB --> STRAT[Pluggable Strategy Engine\nACTIVE_STRATEGY = 'directional_trend']
-        STRAT --> DMI{ADX ≥ 18.0 & Polarity?}
-        DMI -->|Choppy / ADX < 18| CASH[Cash Defense\nAvoid Volatility Decay]
-        DMI -->|Trend Confirmed| S4["4. Risk Sizing & Protection"]
+    subgraph S3["3. Pluggable Strategy Screen (ACTIVE_STRATEGY = 'ml_alpha')"]
+        CDB --> STRAT["LayaScreener / TechnicalFallbackScreener\nACTIVE_STRATEGY: ml_alpha (default) or vwap"]
+        STRAT --> MLGATE{"ML Alpha (14 Features ONNX)\nvol_drag <= 0.05 & p >= 0.58 & edge >= 0.15?"}
+        MLGATE -->|No / Single-Equity Short| CASH["Cash Defense\nAvoid Volatility Decay"]
+        MLGATE -->|Actionable Signal| S4["4. Risk Sizing & Safety Gates"]
     end
 
-    subgraph S4["4. Risk Sizing & Safety Gates"]
-        S4A[ATR Stop Calculation\nClamped 2.5% to 8.0%]
-        S4B[GBX Pence Normalization\nCanonical EUR/USD Base]
-        S4C[Portfolio Beta Heat Clamp ≤ 6.0]
-        S4D[9 Safety Gates: Spread, Drift, Earnings, Stop Invariant]
-        S4A & S4B & S4C & S4D --> CARD[Decision Card]
+    subgraph S4["4. RiskManager Sizing & 9 Safety Gates"]
+        S4A["Volatility Sizing: 1.5% Equity Risk / ATR Dist\nClamped 20% Max Position Cap"]
+        S4B["GBX Pence /100 Normalization -> EUR Base"]
+        S4C["9 Gates: Circuit Breaker, 15m Open Buffer,\nSpread < 1.5%, Drift < 1.5%, Stop Invariant, Beta Heat <= 6.0"]
+        S4A & S4B & S4C --> CARD["DecisionCard Intent"]
     end
 
-    subgraph S5["5. Automated Execution & Pure TSL"]
-        CARD --> ROUTE[Trading 212 Spot Market Order Q > 0]
-        ROUTE --> GSTOP[Native Server GTC Stop Order\nPOST /equity/orders/stop]
-        GSTOP --> MON[PositionMonitor TSL Engine]
-        MON -->|+1.5% Gain| BE[Ratchet Stop to Breakeven]
-        MON -->|+3.0% Gain| CUSH[Lock +1.5% Profit Cushion]
-        MON -->|Profit Trail| ATR[Dynamic ATR Chandelier Trail]
-        MON -->|16:20 UTC| ASYM[16:20 UTC Asymmetric Session Gap Evacuation]
+    subgraph S5["5. Broker Execution & 100% Pure TSL"]
+        CARD --> ROUTE["Trading 212 Spot Buy Order (Q > 0)"]
+        ROUTE --> GSTOP["Native Server GTC Stop Order\nPOST /equity/orders/stop (Initial SL 2.2x ATR, 2.5%-8.0%)"]
+        GSTOP --> MON["PositionMonitor TSL Engine"]
+        MON -->|"+1.5% Gain"| BE["Ratchet Stop to Breakeven (0% Risk)"]
+        MON -->|"+3.0% Gain"| CUSH["Lock +1.5% Profit Cushion"]
+        MON -->|"Runner Zone"| ATR["Chandelier Trail (TSL 1.8x / Decay 2.20->1.15, Runner 2.00)"]
+        MON -->|"16:20 Europe/London"| ASYM["Asymmetric Session Evacuation\nFlatten Shorts & Non-BE / Day-4 Stagnant Longs"]
     end
 
-    subgraph TELEMETRY["UI & Live Control Plane"]
-        MON --> DASH[Live Web Workbench & Radar Dashboard]
-        MON --> SSE[SSE /api/live Real-Time Telemetry]
-        MON --> TUNNEL[Automated Cloudflare Quick Tunnel]
-        MON --> LOGS[trades.jsonl & active_trades.json]
+    subgraph TELEMETRY["Control Workbench & GitHub Pages Sync"]
+        MON --> LOGS["active_trades.json, trades.jsonl & notifications.jsonl"]
+        MON --> DASH["Local HTTP Workbench (:8080 CI / :8888 default)\nSSE /stream & ConfigBus Epochs"]
+        DASH -->|"scripts/publish_gh_pages.py (360s + close)"| PAGES["gh-pages Branch (index.html + data.json)\nRead-Only Monitor"]
     end
 ```
 
 ---
 
-## 🚀 The Quantitative Edge: 6 Profitability Pillars
+## Core Quantitative Edge & Safeguards
 
-### 1. Zero CFD Financing & Borrowing Costs
-- Executes both Long and Short market directions via **spot equity orders on the London Stock Exchange (LSE)** using paired **3x Long** and **3x Inverse Short** ETPs (Leverage Shares, GraniteShares, WisdomTree).
-- Completely eliminates overnight CFD financing swap/borrow fees (saving 8%–15% annualized drag).
+### 1. Zero CFD Financing Fees (Spot ETP Execution)
+* All trades execute as **spot equity buy orders ($Q > 0$) on European / UK exchanges** across a curated **120-pair universe** (`CURATED_3X_PAIRS` in [`leveraged_universe.py`](trading_system/data/leveraged_universe.py)).
+* Bear exposure routes through **inverse ETPs** (`QQQSm_EQ`, `3USSm_EQ`, `3SESl_EQ`) rather than margin shorts, eliminating overnight CFD borrow and financing costs.
+* Currency mix across the 120 pairs: **101 EUR**, **7 GBX**, **6 GBP**, **6 USD** (~84% EUR-native coverage; LSE GBX pence quotes automatically divide by 100 before FX conversion).
 
-### 2. Mathematical Volatility Decay Neutralization ($ADX \ge 18.0$)
-- In leveraged products, volatility decay is proportional to $L^2 \sigma^2$ (for 3x leverage, decay is 9x higher than 1x underlying).
-- The engine strictly enforces **Directional Movement Index (DMI) polarity**: $+DI > -DI$ with $ADX \ge 18.0$ and positive 20 EMA slope for Longs; $-DI > +DI$ with $ADX \ge 18.0$ and negative 20 EMA slope for Shorts.
-- During sideways chop ($ADX < 18$), the engine automatically retreats to **100% Cash Defense**.
+### 2. Machine Learning Alpha on 5-Minute Bars (`ml_alpha`, Default)
+* Replaced legacy daily-only heuristics with a **dual-horizon (`1y` daily + `5d` `5m` intraday) pipeline**: [`Trading212Client.get_5m_candles`](trading_system/data/trading212_client.py) feeds intraday bars directly into `compute_indicators()` alongside daily macro context.
+* [`MLAlphaStrategy`](trading_system/strategies/ml_alpha.py) evaluates **14 zero-lookahead features** (`vol_drag_proxy`, Kaufman ER 10/20, variance ratio, ATR percentile rank, EMA spread/slope Z-score, signed DMI strength, volume Z-score, range expansion, gap ratio, and `lse_time_remaining` to 16:20 cutoff) via ONNX Runtime (`models/ml_alpha_v1.onnx`, verified at load via SHA-256 `feature_hash`).
+* **Built-in Decay Shield**: Immediately vetoes entries when leveraged realized variance drag `vol_drag_proxy > 0.05` (`L^2 * realized_var_20`), enforces `ML_MIN_CONFIDENCE >= 0.58`, requires margin over Cash Defense `ML_MIN_EDGE_MARGIN >= 0.15`, and applies `ML_COOLDOWN_BARS = 3`.
 
-### 3. Dual-Track Bear Shield
-- When market indices drop, the engine routes directly to 3x Inverse Short ETPs (`QQQSl_EQ`, `3USSl_EQ`, `3SESl_EQ`) to profit from downturns.
-- Single tech equities route to Cash Defense, preventing dangerous short squeezes on individual high-beta stocks.
+### 3. Dual-Track Bear Regime Shield (`ml_alpha` & `vwap`)
+* Both active strategies (`ml_alpha` and `vwap`) permit `SHORT` signals via inverse ETPs **only on broad market indices** (`QQQ`, `SPY`, `SMH`, `^NDX`, `^GSPC`, `^STOXX50E`, `3USL`, `QQQ3`).
+* Bearish signals on individual stocks automatically route to **Cash Defense (`NEUTRAL`)**, avoiding single-stock short squeezes and wide exotic spreads.
 
-### 4. 100% Pure Trailing Stop Loss & Native Broker GTC Stops
-- Immediately places a **server-side native GTC stop order** (`POST /equity/orders/stop`) on Trading 212 protecting 100% of shares.
-- Completely avoids broker order contention (`400 Bad Request: 'Selling more equities than owned'`) by eliminating competing TP limit orders.
-- Progressively ratchets:
-  - **+1.5% Profit** $\to$ Stop moved to **Breakeven** ($0.00\%$ downside risk).
-  - **+3.0% Profit** $\to$ Stop locked at **+1.5% Profit Cushion** (guaranteed winning trade).
-  - **Runner Zone** $\to$ Dynamic ATR Chandelier Trail tracks $P_{\text{high}} - 1.2 \times \text{ATR}$, riding outlier trends to full maturity.
+### 4. 100% Pure Trailing Stop Loss & Native Broker GTC Protection
+* `PURE_TSL_MODE = True` eliminates take-profit limit orders (preventing `400 Bad Request: Selling more equities than owned` share locks).
+* Initial protective stop is placed immediately after fill (`POST /equity/orders/stop`) at `2.2 * ATR` (clamped `2.5%` to `8.0%` via `ETP_MIN_SL_PCT` / `ETP_MAX_SL_PCT`).
+* **Monotonic Ratchet & Session-Day Decay**:
+  * **+1.5% Unrealized Gain**: Ratchets stop to **Breakeven** (with `TSL_HYSTERESIS_ATR_MULT = 0.5` spread guard).
+  * **+3.0% Unrealized Gain**: Locks **+1.5% Profit Cushion** and grants **Tenured Runner Immunity** (`TSL_DECAY_RUNNER_MULT = 2.00`).
+  * **Chandelier & Time Decay**: Uses `TSL_ATR_MULTIPLIER = 1.8`, while un-tiered positions tighten `2.20 - 0.35 * (session_count - 1)` down to floor `1.15` across exchange days and exit on Day 4+ if `< +1.5%` (`ZERO_ALPHA_EVACUATION`).
 
-### 5. 16:20 UTC Asymmetric Session Gap Evacuation
-- European ETP markets close at 16:30 UTC, while US underlying markets continue trading until 21:00 UTC.
-- At 16:20 UTC (10 minutes before London close), unhedged positions that have not reached Breakeven are automatically liquidated, completely eliminating catastrophic overnight gap risk from after-hours US earnings or macro prints.
+### 5. `Europe/London` DST-Aware Session & Opening Auction Guards
+* Market open/close checks in [`Trading212Client.get_market_session_info`](trading_system/data/trading212_client.py), `market_runner.yml`, and `cloudflare-cron/` use `Europe/London` timezone math to handle GMT/BST DST transitions cleanly.
+* Enforces a **15-minute opening auction settlement buffer** after exchange open, a **1.50% bid-ask spread cap**, **1.50% overnight drift limit**, **1.5% risk per trade** (`MAX_RISK_PER_TRADE = 0.015`), **20% position cap**, **beta heat <= 6.0**, and **16:20 `Europe/London` / `SESSION_CLOSE_CUTOFF_UTC` asymmetric close**.
 
-### 6. Multi-Provider Market Data Waterfall
-- Thread-safe sliding-window rate limiters across **Financial Modeling Prep (FMP)**, **Tiingo**, **Polygon.io**, and **Alpha Vantage**, with zero-config keyless fallbacks to direct **Yahoo Chart API** and **Stooq CSV**.
-- If an API quota is exhausted or returns HTTP 429, the engine automatically enters a cooldown state and cascades to the next provider without stalling the execution scan.
-
----
-
-## ⚡ 3-Minute Quickstart
-
-### Option A: 1-Click GitHub Actions Cloud Runner (No Server Required!) ⭐ *(Recommended)*
-
-Run the entire system in the cloud for free during London Stock Exchange market hours:
-
-1. Go to your GitHub repository: **Actions** $\to$ **[Trading 212 Market Hours Live Runner](.github/workflows/market_runner.yml)**.
-2. Click **Run workflow** (branch: `main` or your working branch).
-3. Configuration:
-   - **Duration**: `270` minutes (4.5h morning session) or `245` minutes (afternoon session).
-   - **Trade with real money on LIVE account**: Leave **unchecked** for Demo mode; check for Live mode.
-   - **Dry run**: Leave unchecked for active trading.
-4. Click **Run workflow**.
-5. Open the workflow logs to find your public **Cloudflare Live Dashboard URL** (`https://xxx.trycloudflare.com`) to monitor live trades and equity from your phone or desktop.
+### 6. Multi-Provider Waterfall & Strategy Diagnostics
+* Thread-safe [`MultiProviderRouter`](trading_system/data/multi_provider.py) with sliding-window quotas and automatic HTTP 429 cooldowns:
+  * **Daily candles**: `FMP -> Tiingo -> Polygon.io -> Alpha Vantage` (+ keyless `Yahoo Chart -> Stooq CSV -> yfinance`)
+  * **5m / 1h intraday**: `FMP -> Polygon.io` (+ keyless `Yahoo Chart -> yfinance`)
+  * **Quotes**: `Polygon.io -> FMP -> Tiingo` (+ Yahoo 1m/proxy spread)
+* [`scripts/diagnose_strategy.py`](scripts/diagnose_strategy.py) and [`.github/workflows/strategy_diagnostics.yml`](.github/workflows/strategy_diagnostics.yml) audit gross vs. net return after `45.0 bps` default round-trip friction, exit attribution, MFE/MAE capture efficiency, and early-choke bottlenecks.
 
 ---
 
-### Option B: Local CLI Runner
+## Quickstart
+
+### Option A: Automated Cloud Runner + GitHub Pages *(Recommended)*
+
+1. **Automated Scheduling (Cloudflare Worker Cron -> GitHub Actions)**:
+   * Configure repository secrets (`TRADING212_API_KEY`, `TRADING212_API_SECRET`, plus optional market-data & alert keys).
+   * Deploy [`cloudflare-cron/`](cloudflare-cron/README.md) with `GITHUB_PAT`. It runs at `55 6,7 * * MON-FRI` and `25 11,12 * * MON-FRI` UTC and dispatches `market_runner.yml` strictly at **07:55** (morning split -> `12:20 Europe/London` cutoff) and **12:25** (afternoon split -> `16:35 Europe/London` close) so every job stays inside GitHub Actions' 360-minute limit (`timeout-minutes: 355`).
+2. **Manual Dispatch (`workflow_dispatch`)**:
+   * Open **Actions -> [Trading 212 Market Hours Live Runner](.github/workflows/market_runner.yml) -> Run workflow**.
+   * Inputs: `strategy` (`ml_alpha` default or `vwap`), `use_live` (`false` Demo or `true` Live), `duration_minutes` (`270` auto-calculates session-capped duration in `Europe/London`).
+3. **Monitor Live Trades**:
+   * Ensure GitHub **Settings -> Pages** deploys from **`gh-pages` / `/ (root)`** and open **[https://shahpratik1.github.io/leveraged-etp-engine/](https://shahpratik1.github.io/leveraged-etp-engine/)**.
+
+---
+
+### Option B: Local CLI Runner & Interactive Workbench
 
 ```bash
-# 1. Clone repository
+# 1. Clone and install runtime dependencies
 git clone https://github.com/shahpratik1/leveraged-etp-engine.git
 cd leveraged-etp-engine
+python3 -m venv venv && ./venv/bin/pip install -r trading_system/requirements.txt
 
-# 2. Install dependencies
-pip install -r trading_system/requirements.txt
-
-# 3. Configure credentials
+# 2. Configure credentials
 cp .env.example .env
-# Edit .env with your TRADING212_API_KEY and USE_LIVE=false
+# Edit .env with TRADING212_API_KEY, TRADING212_API_SECRET, USE_LIVE=false
 
-# 4. Run in Paper-Trade / Dry-Run mode
-python3 -m trading_system.orchestrator --dry-run
+# 3. Paper-trade / dry-run check with default ml_alpha strategy
+./venv/bin/python3 -m trading_system.orchestrator --strategy ml_alpha --dry-run
 
-# 5. Run live automated trading engine
-python3 -m trading_system.orchestrator --interval 5 --monitor-interval 10 --dashboard-port 8080
+# 4. Run full trading engine + interactive Workbench (default port 8888, or --dashboard-port 8080)
+./venv/bin/python3 -m trading_system.orchestrator --strategy ml_alpha --interval 5 --monitor-interval 10 --dashboard-port 8080
 ```
+
+When running locally or on a Raspberry Pi (`scripts/deploy_to_pi.sh`), open `http://localhost:8080/` and unlock mutating ConfigBus/Panic actions with the bearer token from `DASHBOARD_AUTH_TOKEN`, `PANIC_FLATTEN_TOKEN`, or the auto-generated `0600` file `data/.dashboard_token`.
 
 ---
 
-### Option C: Historical Backtesting Simulator
-
-Run institutional backtest simulations across historical market data:
+### Option C: Historical Backtesting & Strategy Diagnostics
 
 ```bash
-# Backtest QQQ over 1 year using Directional Trend strategy
-python3 -m trading_system.orchestrator --backtest --backtest-symbol QQQ --backtest-period 1y
+# 1. Backtest ML Alpha on QQQ over 1 year
+./venv/bin/python3 -m trading_system.orchestrator --backtest --backtest-strategy ml_alpha --backtest-symbol QQQ --backtest-period 1y
 
-# Fast verification backtest using synthetic simulation
-python3 -m trading_system.orchestrator --backtest --dry-run
+# 2. Compare ml_alpha vs vwap (or 'all' strategies including legacy directional_trend)
+./venv/bin/python3 -m trading_system.orchestrator --backtest --backtest-strategy both --backtest-symbol QQQ --backtest-period 1y
+
+# 3. Run friction-adjusted (45 bps) edge & exit attribution diagnostics
+./venv/bin/python3 scripts/diagnose_strategy.py --backtest-symbol QQQ --backtest-period 1y --strategy-filter ml_alpha --cost-bps 45.0
+
+# 4. Audit live closed trades from trades.jsonl
+./venv/bin/python3 scripts/diagnose_strategy.py --trades trades.jsonl --cost-bps 45.0
 ```
+
+You can also trigger diagnostics in the cloud via **Actions -> [Strategy Diagnostics & Edge Audit](.github/workflows/strategy_diagnostics.yml)** to view full attribution tables in the GitHub Actions job summary and download JSON artifacts.
 
 ---
 
-## 🧠 Machine Learning Alpha Strategy (`ml_alpha`)
+## Machine Learning Alpha (`ml_alpha`) Training & Export
 
-The system features an institutional LightGBM + ONNX gradient-boosted decision tree strategy with triple-barrier path-order labeling, strict zero-lookahead feature extraction, and dual-track bear shielding.
+Install optional offline training libraries (`lightgbm`, `scikit-learn`, `onnxmltools`, `onnx`):
 
-### 1. Install ML Dependencies
 ```bash
-pip install -r requirements-ml.txt
-```
+./venv/bin/pip install -r requirements-ml.txt
 
-### 2. Train & Export ONNX Model
-Train an offline LightGBM multiclass classifier evaluated with purged walk-forward cross-validation and export the bit-for-bit parity ONNX graph:
-```bash
-# Synthetic CI/offline training (fast deterministic mode without API keys):
+# Export synthetic purged walk-forward ONNX model (bit-for-bit parity verified < 1e-5 vs LightGBM)
 ./venv/bin/python3 scripts/train_ml_alpha.py --synthetic --output models/ml_alpha_v1.onnx
-
-# Or full multi-symbol historical training:
-./venv/bin/python3 scripts/train_ml_alpha.py --symbols QQQ,SPY,NVDA,AAPL --period 2y --output models/ml_alpha_v1.onnx
 ```
 
-### 3. Backtest `ml_alpha` vs `directional_trend`
-Compare performance across Sharpe, Win Rate, Profit Factor, and Drawdown:
-```bash
-# Backtest ML Alpha on QQQ:
-python3 -m trading_system.orchestrator --backtest --backtest-strategy ml_alpha --backtest-symbol QQQ --backtest-period 1y
-
-# Benchmark comparison between ML Alpha and Directional Trend:
-python3 -m trading_system.orchestrator --backtest --backtest-strategy both --backtest-symbol QQQ --backtest-period 1y
-```
-
-### 4. Activate `ml_alpha` in Live / Paper Trading
-Set `ACTIVE_STRATEGY=ml_alpha` in `.env` or pass the runtime flag:
-```bash
-# Paper trading (dry-run) with ML Alpha:
-python3 -m trading_system.orchestrator --dry-run --strategy ml_alpha
-
-# Live automated trading engine with ML Alpha:
-python3 -m trading_system.orchestrator --strategy ml_alpha --dashboard-port 8080
-```
-Alternatively, hot-swap the active strategy on the fly via the Live Web Workbench dropdown or REST API (`POST /api/strategy/switch` with `{"strategy": "ml_alpha"}`).
+Runtime active strategy defaults to `ACTIVE_STRATEGY=ml_alpha`. Because `ACTIVE_STRATEGY` is `reload_mode="restart_required"`, switching between `ml_alpha` and `vwap` via ConfigBus (`POST /api/config` or Simple Mode Quick Controls) stages `pending_restart_keys` until engine restart (or CLI `--strategy vwap`).
 
 ---
 
-## ⚙️ Environment Configuration (`.env`)
+## Environment Configuration (`.env`)
 
 ```ini
-# ── Trading 212 API Credentials ──
+# Trading 212 API Credentials (HTTP Basic Auth: API_KEY:API_SECRET)
 TRADING212_API_KEY=your_trading212_api_key_here
 TRADING212_API_SECRET=your_trading212_api_secret_here
-USE_LIVE=false  # Set to 'false' for Demo account; 'true' for Live real money
+USE_LIVE=false                      # 'false' for Practice/Demo; 'true' for Real Money
 
-# ── Optional Multi-Provider Market Data Keys (with Auto-Waterfall) ──
-FMP_API_KEY=your_fmp_key_here            # Financial Modeling Prep (250 req/day free)
-TIINGO_API_KEY=your_tiingo_key_here      # Tiingo (500 req/day, 50/hr free)
-POLYGON_API_KEY=your_polygon_key_here    # Polygon.io (5 req/min free)
-ALPHA_VANTAGE_API_KEY=your_av_key_here   # Alpha Vantage (5 req/min, 25/day free)
+# Strategy Selection (ml_alpha default; vwap supported)
+ACTIVE_STRATEGY=ml_alpha
 
-# ── Multi-Channel Real-Time Alerts (Optional) ──
+# Optional Multi-Provider Market Data Keys (Auto-Waterfall Failover)
+FMP_API_KEY=
+TIINGO_API_KEY=
+POLYGON_API_KEY=
+ALPHA_VANTAGE_API_KEY=
+FINNHUB_API_KEY=
+
+# Optional Notifications
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 DISCORD_WEBHOOK_URL=
-OPENAI_API_KEY=
 
-# ── Web Workbench & Control Plane ──
-DASHBOARD_PORT=8080
-DASHBOARD_HOST=0.0.0.0
-DASHBOARD_AUTH_ENABLED=false
+# Web Workbench Auth & Binding (Auth is fail-closed; blank auto-generates data/.dashboard_token)
+DASHBOARD_HOST=127.0.0.1
+DASHBOARD_PORT=8888
+DASHBOARD_AUTH_TOKEN=
+PANIC_FLATTEN_TOKEN=
 ```
 
 ---
 
-## 📊 Curated 3x & 5x Leveraged Asset Universe
+## Curated Leveraged ETP Universe (`CURATED_3X_PAIRS`)
 
-| Underlying Asset | Category | 3x Long ETP | 3x Inverse Short ETP | 5x Institutional ETP | Currency |
+The engine tracks **120 curated underlyings** across US Mega-Tech, Global Indices, Commodities, Sovereign Fixed Income, Frontier/Quantum Tech, Crypto Thematics, FX, and Sector ETFs (`101 EUR`, `7 GBX`, `6 GBP`, `6 USD`):
+
+| Underlying Asset | Category | 3x Long ETP | 3x Inverse Short ETP | Optional 5x ETP (`ENABLE_5X_LEVERAGE=true`) | Listing Ccy |
 |---|---|---|---|---|---|
-| **QQQ** (Nasdaq 100) | Index | `QQQ3l_EQ` | `QQQSl_EQ` | `QQQ5l_EQ` / `QQ3Sl_EQ` | EUR / USD / GBX |
-| **SPY** (S&P 500) | Index | `3USLl_EQ` | `3USSl_EQ` | `SP5Yl_EQ` / `SPYSl_EQ` | EUR / USD / GBX |
-| **SOXX** (Semiconductors) | Index | `3SEMl_EQ` | `3SESl_EQ` | *3x Capped* | EUR / USD / GBX |
-| **NVDA** (NVIDIA) | Tech Equity | `3LVEl_EQ` / `3LNVl_EQ` | `3SVEl_EQ` / `3SNVl_EQ` | *3x Capped (UCITS)* | EUR / USD / GBX |
-| **TSLA** (Tesla) | Tech Equity | `3LTEl_EQ` / `3LTSl_EQ` | `3STEl_EQ` / `3STSl_EQ` | *3x Capped (UCITS)* | EUR / USD / GBX |
-| **AAPL** (Apple) | Tech Equity | `3APEl_EQ` / `AAP3l_EQ` | `SALEl_EQ` / `AAPSl_EQ` | *3x Capped (UCITS)* | EUR / USD / GBX |
-| **MSFT** (Microsoft) | Tech Equity | `3LMEl_EQ` / `MSF3l_EQ` | `3SMEl_EQ` / `MS3Sl_EQ` | *3x Capped (UCITS)* | EUR / USD / GBX |
-| **AMZN** (Amazon) | Tech Equity | `3LPEl_EQ` / `AMZ3l_EQ` | `3SPEl_EQ` / `AMZSl_EQ` | *3x Capped (UCITS)* | EUR / USD / GBX |
-| **GLD** (Gold) | Commodity | `3GLEl_EQ` / `3GLDl_EQ` | `GDMSl_EQ` | `GLD5l_EQ` | EUR / USD / GBX |
-| **SLV** (Silver) | Commodity | `3SILl_EQ` / `3SLVl_EQ` | `SSLEl_EQ` / `SLVSl_EQ` | *3x Capped* | EUR / USD / GBX |
-| **USO** (WTI Oil) | Commodity | `3OILl_EQ` / `WTI3l_EQ` | `SWTOl_EQ` | *3x Capped* | EUR / USD / GBX |
-| **TLT** (20+ Yr US Treasury) | Fixed Income | `3TYLl_EQ` | `3TYSl_EQ` | `TLT5l_EQ` / `TL5Sl_EQ` | EUR / USD / GBX |
+| **QQQ** (Nasdaq 100) | Index | `QQQ3m_EQ` | `QQQSm_EQ` | `5QQEl_EQ` / `SQQEl_EQ` | EUR |
+| **SPY** (S&P 500) | Index | `3USLm_EQ` | `3USSm_EQ` | `5SPEl_EQ` / `SSPEl_EQ` | EUR |
+| **SOXX / SMH** (Semiconductors) | Sector / Index | `3SEMl_EQ` | `3SESl_EQ` | *3x Capped* | EUR / GBX |
+| **DAX / FTSE / ESTX50** | Global Index | `3DALL_EQ` / `3UKLl_EQ` / `3EULl_EQ` | `3DASS_EQ` / `3UKSl_EQ` / `3EUSl_EQ` | `5DAX` / `5UKL` / `5EUL` via `has_5x` pairs | EUR / GBX |
+| **NVDA / TSLA / AAPL / MSFT** | Tech Equities | `3LVEl_EQ` / `3LTEl_EQ` / `3APEl_EQ` / `3LMEl_EQ` | `3SVEl_EQ` / `3STEl_EQ` / `SALEl_EQ` / `3SMEl_EQ` | *3x Capped (UCITS); cash defense on SHORT* | EUR |
+| **GLD** (Gold) | Commodity | `3GLEl_EQ` | `3GSL_EQ` | `GLD5a_EQ` | EUR / USD |
+| **SLV / WTI / NGAS** | Commodities | `3SILl_EQ` / `3OILl_EQ` / `3NGLl_EQ` | `3SSIL_EQ` / `3OISl_EQ` / `3NGSl_EQ` | *3x Capped* | EUR / GBP |
+| **TLT** (20+ Yr US Treasury) | Fixed Income | `3TYLm_EQ` | `3TYSm_EQ` | `TLT5d_EQ` / `5STLd_EQ` | EUR |
+| **BTC / ETH** | Crypto Thematic | `BTC3EURs_EQ` / `ETH3EURs_EQ` | *Long-focused / asset-specific* | *3x Capped* | EUR |
 
-*Under European UCITS regulations, single equities are capped at 3x, while broad market indices, commodities, and sovereign bonds offer up to 5x leverage.*
+*Note: `ENABLE_5X_LEVERAGE` defaults to `false` (`MAX_LEVERAGE = 3`). When `ENABLE_5X_LEVERAGE=true`, the **8** `has_5x=True` universe pairs (`QQQ`, `SPY`, `GLD`, `TLT`, `MAGS`, `^GDAXI`, `^FTSE`, `^STOXX50E`) can promote to 5x execution.*
 
 ---
 
-## 🧪 Testing & Verification
+## Testing & Verification
 
-The test suite rigorously validates every risk constraint, order routing rule, mathematical stop clamp, and rate limiter across **566 unit and integration tests**:
+The repository includes **605 unit and integration tests** (including a Node.js functional DOM harness for `workbench.js`) plus **201 opaque-box E2E tests** across 4 tiers:
 
 ```bash
-# Run complete test suite (566 tests, 100% passing)
-python3 -m unittest discover tests
+# Complete unit & integration test suite
+./venv/bin/python3 -m unittest discover -s tests -p "test_*.py" -b
 
-# Run multi-provider router tests
-python3 -m unittest tests/test_multi_provider.py
-
-# Run control plane and config bus tests
-python3 -m unittest tests/test_config_bus.py
-
-# Run ML Alpha feature, labeling, and inference tests
-python3 -m unittest tests/test_ml_alpha.py
-
-# Run opaque-box E2E test suite
+# Opaque-box E2E test suite (201 tests across Tiers 1-4)
 ./run_e2e_tests.sh
+
+# Targeted suites
+./venv/bin/python3 -m unittest tests/test_ml_alpha.py tests/test_5m_strategy_pipeline.py
+./venv/bin/python3 -m unittest tests/test_default_strategy_and_runner_workflow.py tests/test_workbench_assets.py
+./venv/bin/python3 -m unittest tests/test_diagnose_strategy.py tests/test_config_bus.py
 ```
 
 ---
 
-## 📚 Documentation Index
+## Documentation Index
 
-- 📘 **[Quantitative Edge & Profitability Guide](docs/PROFITABILITY_AND_STRATEGY_GUIDE.md)**: Mathematical breakdown of volatility drag, Schmitt Hysteresis, and the 5 golden rules of leveraged trading.
-- 📐 **[System Architecture Blueprint](docs/architecture.md)**: Deep dive into the 5-step quantitative engine, pure TSL execution, multi-provider data waterfall, and SQLite state persistence.
-- 📖 **[Operating Manual & SOP](docs/operating-manual.md)**: Broker API keys, rate-limit governance, 5x leverage rules, Web Workbench controls, and manual execution protocols.
-- 📈 **[Directional Trend Strategy Guide](docs/strategy-directional-trend.md)**: Mathematical formulation, DMI polarity gating, EMA slope hierarchy, and dual-track short execution.
-- 📑 **[Domain Concepts Glossary](CONCEPTS.md)**: Mathematical notation and terminology standards.
+* **[Live Architecture Blueprint](docs/architecture.md)**: Full 5-step pipeline, 5m ingestion + SQLite WAL cache, risk gates, Pure TSL lifecycle, dashboard control plane, and cloud/Pi deployment topologies.
+* **[Strategy Guide: ML Alpha (5m) & VWAP](docs/strategy-ml-alpha.md)**: Detailed formulation of the default `ml_alpha` ONNX classifier, 14 features, triple-barrier labeling, `vwap` strategy, and `diagnose_strategy.py`.
+* **[Quantitative Edge & Profitability Guide](docs/PROFITABILITY_AND_STRATEGY_GUIDE.md)**: Volatility drag ($-\frac{1}{2}L^2\sigma^2$), Schmitt hysteresis TSL ratchet math, and friction-adjusted edge governance.
+* **[Operating Manual & SOP](docs/operating-manual.md)**: Trading 212 API scopes, rate limits, ConfigBus controls, GitHub Actions + Pages workflow, and Raspberry Pi operations.
+* **[Cloudflare Worker Cron Setup](cloudflare-cron/README.md)**: `Europe/London` GMT/BST cron scheduler triggering automated morning & afternoon sessions.
+* **[Legacy Strategy Reference: Directional Trend](docs/strategy-directional-trend.md)**: Historical documentation for `directional_trend` (retired from default runtime `ACTIVE_STRATEGY`; retained for backtest comparison).
+* **[Project Inventory & Contracts](PROJECT.md)** | **[Domain Glossary](CONCEPTS.md)** | **[E2E Infrastructure](TEST_INFRA.md)** | **[E2E Readiness Report](TEST_READY.md)**
 
 ---
 
-## 🛡️ License & Risk Disclaimer
+## License & Risk Disclaimer
 
 Distributed under the [MIT License](LICENSE).
 
-*Disclaimer: This software is designed for research, algorithmic education, and automated trading. Leveraged Exchange-Traded Products (ETPs) carry significant risk of capital loss due to intraday volatility compounding and market gap risk. Never allocate capital you cannot afford to lose.*
+*Disclaimer: This software is intended for algorithmic research, education, and automated execution testing. Leveraged Exchange-Traded Products (ETPs) carry substantial risk of loss from intraday volatility compounding and off-hours market gaps. Never deploy capital you cannot afford to lose.*

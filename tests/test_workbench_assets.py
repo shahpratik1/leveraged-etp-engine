@@ -89,6 +89,9 @@ class TestWorkbenchAssetsStatic(unittest.TestCase):
             self.assertNotIn(legacy, self.js_text, f"Legacy string {legacy!r} found in workbench.js")
             self.assertNotIn(legacy, self.styles_text, f"Legacy string {legacy!r} found in styles.css")
 
+        for outdated in ("Supertrend (Experimental)", "directional trend engine", "Conservative (0.5%)", "Balanced (1.0%)", "Aggressive (1.5%)"):
+            self.assertNotIn(outdated, self.js_text, f"Outdated copy {outdated!r} found in workbench.js")
+
     def test_no_polling_interval_and_no_local_storage(self) -> None:
         # Must NOT poll /api/data every 3.5s
         self.assertNotRegex(self.js_text, r"setInterval\s*\([\s\S]{0,200}3500")
@@ -1267,6 +1270,12 @@ async function runAll() {
     // Select VWAP Strategy in Quick Controls
     const stratSelect = env.doc.getElementById("quick-strat-select");
     assert.ok(stratSelect, "Quick strategy select exists");
+    assert.ok(!(stratSelect.children || []).some((o) => o.value === "supertrend"), "Invalid supertrend option must be removed");
+    assert.strictEqual((stratSelect.children || []).length, 2, "Only ml_alpha and vwap options exist");
+    assert.ok(env.doc.getElementById("quick-risk-conservative").textContent.includes("0.75%"));
+    assert.ok(env.doc.getElementById("quick-risk-balanced").textContent.includes("1.5%"));
+    assert.ok(env.doc.getElementById("quick-risk-aggressive").textContent.includes("2.0%"));
+    assert.strictEqual(env.doc.getElementById("config-toolbar-card").hidden, true, "Config toolbar card hidden in Simple Mode");
     stratSelect.value = "vwap";
     stratSelect.dispatchEvent({ type: "change", target: stratSelect });
     assert.strictEqual(state.stagedChanges["ACTIVE_STRATEGY"], "vwap");
@@ -1279,7 +1288,21 @@ async function runAll() {
     assert.strictEqual(state.viewMode, "advanced");
     assert.strictEqual(slot.hidden, false, "Full groups slot revealed in Advanced Mode");
     assert.strictEqual(drawer.hidden, false, "Diff drawer revealed in Advanced Mode");
+    assert.strictEqual(env.doc.getElementById("config-toolbar-card").hidden, false, "Config toolbar card revealed in Advanced Mode");
 
+    env.api.destroyWorkbench();
+  }
+
+  // 14. Up-to-date Workbench Copy: No EUR EUR duplication, no legacy directional fallback, 120 universe fallback
+  {
+    const sample = makeSampleInitialData({ pairs_watchlist: [] });
+    sample.broker_status = { eur_ratio: "84% EUR" };
+    const env = createMockEnv({ initialData: sample, hash: "#monitor" });
+    const headerEl = env.doc.getElementById("workbench-header");
+    assert.ok(headerEl.textContent.includes("84% EUR"), "Header displays EUR ratio");
+    assert.ok(!headerEl.textContent.includes("EUR EUR"), "Header must not duplicate EUR suffix");
+    assert.ok(!headerEl.textContent.includes("directional trend"), "Default subtitle must reflect ML Alpha instead of legacy directional trend");
+    assert.ok(env.doc.getElementById("tracker-toggle-btn").textContent.includes("120 assets"), "Empty watchlist fallback displays 120 assets");
     env.api.destroyWorkbench();
   }
 

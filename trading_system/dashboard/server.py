@@ -372,14 +372,13 @@ def load_active_signals(
                 status = "ACTIVE"
                 tsl_status = "Initial Stop Active"
 
-            rsi3_raw = pos.get("rsi3")
-            rsi3_val = float(rsi3_raw) if rsi3_raw is not None else 100.0
-            strategy_type = pos.get("strategy_type") or ("3rsi_mean_reversion" if rsi3_val <= 25 else "momentum")
+            default_strat = str(getattr(settings, "ACTIVE_STRATEGY", "ml_alpha") or "ml_alpha")
+            strategy_type = pos.get("strategy_type") or default_strat
             rsi3 = pos.get("rsi3", None)
             rsi7 = pos.get("rsi7", None)
             rsi14 = pos.get("rsi14", None)
             sma5 = pos.get("sma5", None)
-            win_rate_exp = pos.get("win_rate_exp", "85%" if "3rsi" in strategy_type else "72%")
+            win_rate_exp = pos.get("win_rate_exp", "65%" if "ml_alpha" in strategy_type else ("85%" if "3rsi" in strategy_type else "72%"))
 
             earnings_in_days_raw = pos.get("earnings_in_days")
             earnings_days: Optional[float] = None
@@ -970,7 +969,7 @@ def _normalize_dashboard_snapshot(
         sum(1 for s in active_signals if s.get("broker_stop_order_id")),
     )
     bs.setdefault("active_positions_count", len(active_signals))
-    active_strategy = str((snap["config"] or {}).get("ACTIVE_STRATEGY") or "S3 Dual-Core")
+    active_strategy = str((snap["config"] or {}).get("ACTIVE_STRATEGY") or getattr(settings, "ACTIVE_STRATEGY", "ml_alpha") or "ml_alpha")
     pure_tsl = bool((snap["config"] or {}).get("PURE_TSL_MODE", True))
     bs.setdefault(
         "execution_mode",
@@ -1293,7 +1292,7 @@ def build_dashboard_data(
         funnel_data, audit_obj, audit_desc = _load_funnel_and_audit(data_dir)
         use_live = bool(getattr(settings, "USE_LIVE", False))
         cfg_values = config_bundle["config"]
-        active_strategy = str(cfg_values.get("ACTIVE_STRATEGY") or "S3 Dual-Core")
+        active_strategy = str(cfg_values.get("ACTIVE_STRATEGY") or getattr(settings, "ACTIVE_STRATEGY", "ml_alpha") or "ml_alpha")
         pure_tsl = bool(cfg_values.get("PURE_TSL_MODE", True))
 
         is_halted = any(bool(s.get("panic_failed")) for s in active_signals)
