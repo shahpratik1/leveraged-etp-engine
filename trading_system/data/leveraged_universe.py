@@ -20,6 +20,127 @@ from typing import Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 
+_CORE_INDEX_ETF_CATEGORIES = frozenset({
+    "Index",
+    "Global Index",
+    "Sector ETF",
+    "Thematic",
+    "Cybersecurity",
+    "Clean Energy & Nuclear",
+})
+_FIXED_INCOME_FX_CATEGORIES = frozenset({"Fixed Income", "Currency"})
+_PURE_COMMODITY_UNDERLYINGS = frozenset({
+    "GLD", "SLV", "USO", "HG=F", "BNO", "UNG", "URNM", "COFF", "WEAT", "GDX", "SILV", "4GLD.DE",
+})
+_INDEX_BASKET_UNDERLYINGS = frozenset({"MAGS", "KWEB", "DFNS", "SPCX"})
+_PURE_CRYPTO_UNDERLYINGS = frozenset({"BTC-USD", "ETH-USD"})
+
+# Curated unleveraged (1x) liquid EUR UCITS ETFs & US/EU mega-cap leaders
+# verified against Trading 212 Invest (.t212_instruments_cache.json).
+CORE_1X_EXECUTION_MAP: Dict[str, str] = {
+    # Liquid EUR UCITS ETFs (0% FX fee for EUR accounts)
+    "VUSA.AS": "VUSAa_EQ",
+    "SXR8.DE": "SXR8d_EQ",
+    "SXRV.DE": "SXRVd_EQ",
+    "EUNL.DE": "EUNLd_EQ",
+    "EXS1.DE": "EXS1d_EQ",
+    "EUN2.DE": "EUN2d_EQ",
+    "QDVE.DE": "QDVEd_EQ",
+    "4GLD.DE": "4GLDd_EQ",
+    # Liquid EUR equities
+    "ASML.AS": "ASMLa_EQ",
+    "SAP.DE": "SAPd_EQ",
+    # Liquid fractional US mega-cap leaders
+    "AAPL": "AAPL_US_EQ",
+    "MSFT": "MSFT_US_EQ",
+    "NVDA": "NVDA_US_EQ",
+    "AMZN": "AMZN_US_EQ",
+    "GOOGL": "GOOGL_US_EQ",
+    "META": "FB_US_EQ",
+    "AVGO": "AVGO_US_EQ",
+    "TSM": "TSM_US_EQ",
+    "LLY": "LLY_US_EQ",
+    "JPM": "JPM_US_EQ",
+    "V": "V_US_EQ",
+}
+
+CORE_1X_REVERSE_MAP: Dict[str, str] = {
+    t212.upper(): und for und, t212 in CORE_1X_EXECUTION_MAP.items()
+}
+
+CORE_1X_UNIVERSE: Tuple[str, ...] = (
+    "VUSA.AS",
+    "SXRV.DE",
+    "EUNL.DE",
+    "EXS1.DE",
+    "EUN2.DE",
+    "QDVE.DE",
+    "4GLD.DE",
+    "ASML.AS",
+    "SAP.DE",
+    "AAPL",
+    "MSFT",
+    "NVDA",
+    "AMZN",
+    "GOOGL",
+    "META",
+    "AVGO",
+)
+
+CORE_1X_CATEGORY_MAP: Dict[str, str] = {
+    "VUSA.AS": "US Index",
+    "SXR8.DE": "US Index",
+    "SXRV.DE": "US Tech Index",
+    "EUNL.DE": "Global Index",
+    "EXS1.DE": "EU Index",
+    "EUN2.DE": "EU Index",
+    "QDVE.DE": "Sector ETF",
+    "4GLD.DE": "Commodity",
+    "ASML.AS": "Semiconductors",
+    "SAP.DE": "EU Tech",
+    "AAPL": "Tech Equity",
+    "MSFT": "Tech Equity",
+    "NVDA": "Semiconductors",
+    "AMZN": "Consumer Tech",
+    "GOOGL": "Tech Equity",
+    "META": "Tech Equity",
+    "AVGO": "Semiconductors",
+}
+
+
+_CORE_1X_ALIASES: Dict[str, str] = {
+    "SPY": "VUSAa_EQ",
+    "QQQ": "SXRVd_EQ",
+    "GLD": "4GLDd_EQ",
+    "URTH": "EUNLd_EQ",
+    "^GDAXI": "EXS1d_EQ",
+}
+
+
+def resolve_1x_execution_ticker(underlying: str) -> Optional[str]:
+    """Resolve an underlying symbol to its verified 1x Trading 212 ticker when mapped."""
+    clean = (underlying or "").strip().upper()
+    if not clean:
+        return None
+    if clean in CORE_1X_EXECUTION_MAP:
+        return CORE_1X_EXECUTION_MAP[clean]
+    if clean in _CORE_1X_ALIASES:
+        return _CORE_1X_ALIASES[clean]
+    if clean in CORE_1X_REVERSE_MAP:
+        return CORE_1X_EXECUTION_MAP[CORE_1X_REVERSE_MAP[clean]]
+    return None
+
+
+def resolve_1x_underlying(symbol: str) -> Optional[str]:
+    """Resolve a 1x Trading 212 execution ticker back to its canonical Yahoo/underlying symbol."""
+    clean = (symbol or "").strip().upper()
+    if not clean:
+        return None
+    if clean in CORE_1X_REVERSE_MAP:
+        return CORE_1X_REVERSE_MAP[clean]
+    return None
+
+
 @dataclass
 class LeveragedPair:
     """A paired set of 3x (and optionally 5x) Long and Short instruments tied to an underlying asset."""
@@ -1736,15 +1857,26 @@ class LeveragedUniverse:
             str: Category such as 'Index', 'Tech Equity', 'Commodity', 'Fixed Income',
                  'Global Tech', 'Global Index', 'Thematic', or fallback 'General Equity'.
         """
-        # 1. Direct underlying lookup
-        pair = self.get_pair_for_underlying(symbol)
-        if pair:
-            return pair.category
-
-        # 2. ETP ticker lookup
+        # 1. ETP ticker lookup
         pair_etp = self.get_pair_for_etp(symbol)
         if pair_etp:
             return pair_etp.category
+
+        # 2. Direct / alias / 1x reverse underlying lookup (ensures category parity across 1x & ETP tickers)
+        canonical = self.resolve_underlying(symbol)
+        pair = self.get_pair_for_underlying(symbol) or (
+            self.get_pair_for_underlying(canonical) if canonical else None
+        )
+        if pair:
+            return pair.category
+
+        # 3. Curated 1x EU UCITS & mega-cap lookup
+        clean_in = (symbol or "").strip().upper()
+        if clean_in in CORE_1X_CATEGORY_MAP:
+            return CORE_1X_CATEGORY_MAP[clean_in]
+        rev_1x = CORE_1X_REVERSE_MAP.get(clean_in)
+        if rev_1x and rev_1x in CORE_1X_CATEGORY_MAP:
+            return CORE_1X_CATEGORY_MAP[rev_1x]
 
         # 3. Heuristic matching
         clean = (symbol or "").upper()
@@ -1763,6 +1895,67 @@ class LeveragedUniverse:
         if any(idx in clean for idx in ("SPY", "DAX", "FTSE", "HSI", "CAC", "MIB", "KOR", "JPN")):
             return "Index"
         return "General Equity"
+
+    def resolve_underlying(self, symbol: str) -> str:
+        """Resolve an underlying or ETP execution ticker to its canonical uppercase underlying."""
+        clean = (symbol or "").strip().upper()
+        if not clean:
+            return ""
+        if clean in CORE_1X_REVERSE_MAP:
+            und_1x = CORE_1X_REVERSE_MAP[clean]
+            pair_1x = self.get_pair_for_underlying(und_1x)
+            if pair_1x and pair_1x.underlying_symbol:
+                return pair_1x.underlying_symbol.strip().upper()
+            return und_1x
+        pair = self.get_pair_for_underlying(clean)
+        if pair and pair.underlying_symbol:
+            return pair.underlying_symbol.strip().upper()
+        pair_etp = self.get_pair_for_etp(clean)
+        if pair_etp and pair_etp.underlying_symbol:
+            return pair_etp.underlying_symbol.strip().upper()
+        return clean
+
+    def get_asset_tier(self, symbol: str) -> str:
+        """Classify symbol into 'index_etf', 'commodity', 'fixed_income_fx', 'crypto', or 'single_stock'."""
+        underlying = self.resolve_underlying(symbol)
+        if not underlying:
+            return "single_stock"
+        if underlying in _PURE_CRYPTO_UNDERLYINGS or any(underlying.startswith(c) for c in ("BTC", "ETH")):
+            return "crypto"
+        if underlying in _PURE_COMMODITY_UNDERLYINGS:
+            return "commodity"
+        pair = self.get_pair_for_underlying(underlying) or self.get_pair_for_etp(symbol)
+        if pair:
+            if pair.category in _FIXED_INCOME_FX_CATEGORIES:
+                return "fixed_income_fx"
+            if pair.category in _CORE_INDEX_ETF_CATEGORIES or underlying in _INDEX_BASKET_UNDERLYINGS:
+                return "index_etf"
+        elif self.get_category_for_symbol(underlying) in ("Index", "Global Index", "Sector ETF", "Fixed Income", "Currency"):
+            cat = self.get_category_for_symbol(underlying)
+            return "fixed_income_fx" if cat in ("Fixed Income", "Currency") else "index_etf"
+        return "single_stock"
+
+    def is_underlying_enabled(
+        self,
+        symbol: str,
+        config_snapshot: Optional["ConfigSnapshot"] = None,
+    ) -> Tuple[bool, str]:
+        """Return whether an underlying asset tier is enabled under the active ConfigSnapshot/Settings."""
+        from trading_system.config import settings
+
+        src = config_snapshot if config_snapshot is not None else settings
+        enable_crypto = bool(getattr(src, "ENABLE_CRYPTO_3X", True))
+        enable_commodities = bool(getattr(src, "ENABLE_COMMODITIES_3X", True))
+        enable_single_stocks = bool(getattr(src, "ENABLE_3X_SINGLE_STOCKS", False))
+
+        tier = self.get_asset_tier(symbol)
+        if tier == "crypto" and not enable_crypto:
+            return False, "Crypto 3x universe disabled (ENABLE_CRYPTO_3X=False)"
+        if tier == "commodity" and not enable_commodities:
+            return False, "Commodities 3x universe disabled (ENABLE_COMMODITIES_3X=False)"
+        if tier == "single_stock" and not enable_single_stocks:
+            return False, "Single-stock 3x ETPs disabled (ENABLE_3X_SINGLE_STOCKS=False)"
+        return True, "Eligible"
 
     def get_all_execution_tickers(
         self,

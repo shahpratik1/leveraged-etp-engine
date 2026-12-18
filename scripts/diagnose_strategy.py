@@ -415,7 +415,7 @@ def run_in_memory_backtest(
     period: str = "1y",
     cost_bps: float = 45.0,
     universe: Optional[Any] = None,
-    strategy_filter: str = "ml_alpha",
+    strategy_filter: str = "pullback",
 ) -> List[TradeRecord]:
     """Execute backtest in-memory and return normalized TradeRecord list."""
     try:
@@ -463,13 +463,14 @@ def run_in_memory_backtest(
     if not candles:
         candles = generate_synthetic_candles(clean_sym, count=250)
 
+    is_pullback = str(strategy_filter or "").lower() == "pullback"
     engine = BacktestEngine(
         initial_capital=10000.0,
-        leverage=3,
+        leverage=1 if is_pullback else 3,
         max_risk_per_trade=0.015,
         max_position_pct=0.20,
         target_vol=0.20,
-        max_hold_days=4,
+        max_hold_days=10 if is_pullback else 4,
     )
     result = engine.run(symbol=clean_sym, candles=candles, strategy_filter=strategy_filter)
     simulated_trades = [asdict(t) if hasattr(t, "to_dict") else asdict(t) for t in result.trades]
@@ -1027,8 +1028,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--strategy-filter",
         type=str,
-        default="ml_alpha",
-        help="Strategy filter for in-memory backtest (ml_alpha, vwap, both, all, etc.)",
+        default="pullback",
+        help="Strategy filter for in-memory backtest (pullback, ml_alpha, vwap, both, all, etc.)",
     )
     parser.add_argument(
         "--cost-bps",

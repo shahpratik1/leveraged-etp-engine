@@ -58,7 +58,7 @@ class ImprovementAudit:
     regime: str = "NORMAL"  # "LOW_VOL_CHOP", "NORMAL", "HIGH_VOL_TREND", "CRISIS"
     recommendations: List[str] = field(default_factory=list)
     action_taken: Optional[str] = None
-    active_strategy: str = "ml_alpha"
+    active_strategy: str = "pullback"
     config_epoch_id: Optional[str] = None
     parameter_recommendations: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -173,7 +173,7 @@ class StrategyImprovementAgent:
         now_str = datetime.now(timezone.utc).isoformat()
         source: Any = config_snapshot if config_snapshot is not None else settings
         epoch_id = read_config_value(config_snapshot, "config_epoch_id", None) if config_snapshot is not None else None
-        active_strategy = str(read_config_value(source, "ACTIVE_STRATEGY", "ml_alpha"))
+        active_strategy = str(read_config_value(source, "ACTIVE_STRATEGY", "pullback"))
         current_min_adx = float(read_config_value(source, "MIN_ADX_TREND", 18.0))
         current_max_cat = float(read_config_value(source, "SCREENER_MAX_CATALYST_RISK", 0.25))
 
@@ -339,11 +339,11 @@ class StrategyImprovementAgent:
             from trading_system.strategies.registry import StrategyRegistry
 
             source: Any = config_snapshot if config_snapshot is not None else settings
-            active_strat = str(read_config_value(source, "ACTIVE_STRATEGY", "ml_alpha"))
+            active_strat = str(read_config_value(source, "ACTIVE_STRATEGY", "pullback"))
             try:
                 strategy = StrategyRegistry.get(active_strat)
             except Exception:
-                strategy = StrategyRegistry.get("ml_alpha")
+                strategy = StrategyRegistry.get("pullback")
             min_adx = float(
                 candidate_adx_threshold
                 if candidate_adx_threshold is not None
@@ -374,11 +374,14 @@ class StrategyImprovementAgent:
             lows = [float(c["low"]) for c in candles]
             closes = [float(c["close"]) for c in candles]
             volumes = [float(c.get("volume", 1.0) or 1.0) for c in candles]
+            sma150 = BacktestEngine._calculate_sma(closes, 150)
             sma200 = BacktestEngine._calculate_sma(closes, 200)
+            sma5 = BacktestEngine._calculate_sma(closes, 5)
             ema20 = BacktestEngine._calculate_ema(closes, 20)
             ema50 = BacktestEngine._calculate_ema(closes, 50)
             adx14, pdi14, mdi14 = BacktestEngine._calculate_wilder_adx(highs, lows, closes, 14)
             vwap20 = BacktestEngine._calculate_rolling_vwap(highs, lows, closes, volumes, 20)
+            rsi2 = BacktestEngine._calculate_rsi(closes, 2)
             atr14 = BacktestEngine._calculate_atr(highs, lows, closes, 14)
             vol20 = BacktestEngine._calculate_realized_vol(closes, 20)
 
@@ -399,7 +402,7 @@ class StrategyImprovementAgent:
                 try:
                     strategy = StrategyRegistry.get(active_strat)
                 except Exception:
-                    strategy = StrategyRegistry.get("ml_alpha")
+                    strategy = StrategyRegistry.get("pullback")
 
             actionable_bars = 0
             latest_dir = "NEUTRAL"
@@ -425,7 +428,10 @@ class StrategyImprovementAgent:
                     "candles": candles[: idx + 1],
                     "vwap": curr_vwap,
                     "vwap_dist_pct": vwap_dist,
+                    "sma5": sma5[idx] if sma5[idx] is not None else curr_c,
+                    "sma150": sma150[idx] if sma150[idx] is not None else 0.0,
                     "sma200": sma200[idx] if sma200[idx] is not None else 0.0,
+                    "rsi2": rsi2[idx] if (rsi2 and rsi2[idx] is not None) else 50.0,
                     "ema20": e20,
                     "ema50": e50,
                     "ema20_daily": e20,
@@ -443,7 +449,7 @@ class StrategyImprovementAgent:
                 if idx == len(candles) - 1:
                     latest_dir = sig.direction
 
-            engine = BacktestEngine(leverage=3)
+            engine = BacktestEngine(leverage=1 if active_strat == "pullback" else 3)
             result = engine.run(
                 symbol,
                 candles,

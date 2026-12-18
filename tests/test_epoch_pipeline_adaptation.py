@@ -499,7 +499,10 @@ class TestRiskManagerEpochAndStatePreservation(unittest.TestCase):
             return_value={"price": 25.0, "currency": "EUR"},
         ):
             bus = _make_bus(tmpdir)
-            snap1 = bus.active_snapshot()
+            snap1 = bus.commit_patch(
+                {"USE_LEVERAGED_3X": True, "ACTIVE_STRATEGY": "ml_alpha"},
+                expected_epoch_id=bus.active_epoch_id,
+            )
             self.assertFalse(snap1.ENABLE_5X_LEVERAGE)
             card_3x = rm.generate_decision_card(
                 "QQQ",
@@ -681,7 +684,11 @@ class TestStrategyImprovementAndBacktestEpoch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             bus = _make_bus(tmpdir)
             snap1 = bus.commit_patch(
-                {"MIN_ADX_TREND": 24.0, "SCREENER_MAX_CATALYST_RISK": 0.25},
+                {
+                    "ACTIVE_STRATEGY": "ml_alpha",
+                    "MIN_ADX_TREND": 24.0,
+                    "SCREENER_MAX_CATALYST_RISK": 0.25,
+                },
                 expected_epoch_id=bus.active_epoch_id,
             )
             history_file = Path(tmpdir) / "audit_history.jsonl"

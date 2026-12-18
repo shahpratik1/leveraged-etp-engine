@@ -672,7 +672,7 @@ class TestGBXCurrencyNormalizationAnd3GISLVerification(unittest.TestCase):
     """Verifies Milestone 1 Requirements: 3GISl_EQ sizing, GBX currency normalization, and 20% cap."""
 
     def setUp(self):
-        self.risk_manager = RiskManager()
+        self.risk_manager = RiskManager(max_position_pct=0.20, max_risk_per_trade=0.015)
         from trading_system.data.leveraged_universe import LeveragedUniverse
         self.universe = LeveragedUniverse()
 

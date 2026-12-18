@@ -426,10 +426,25 @@ class BacktestEngine:
 
         # Indicator Series
         sma200 = self._calculate_sma(closes, 200)
+        trend_sma_period = (
+            int(
+                (
+                    getattr(config_snapshot, "PULLBACK_TREND_SMA", None)
+                    if config_snapshot is not None
+                    else getattr(settings, "PULLBACK_TREND_SMA", 150)
+                )
+                or 150
+            )
+            if (config_snapshot is not None or settings is not None)
+            else 150
+        )
+        sma_trend = self._calculate_sma(closes, trend_sma_period)
+        sma5 = self._calculate_sma(closes, 5)
         ema20 = self._calculate_ema(closes, 20)
         ema50 = self._calculate_ema(closes, 50)
         adx14, plus_di14, minus_di14 = self._calculate_wilder_adx(highs, lows, closes, 14)
         vwap20 = self._calculate_rolling_vwap(highs, lows, closes, volumes, 20)
+        rsi2 = self._calculate_rsi(closes, 2)
         rsi3 = self._calculate_rsi(closes, 3)
         rsi7 = self._calculate_rsi(closes, 7)
         rsi14 = self._calculate_rsi(closes, 14)
@@ -440,9 +455,11 @@ class BacktestEngine:
 
         from trading_system.strategies.base import read_config_value
         from trading_system.strategies.directional_trend import DirectionalTrendStrategy
+        from trading_system.strategies.pullback import PullbackStrategy
         from trading_system.strategies.vwap import VWAPStrategy
 
         directional_strategy = DirectionalTrendStrategy()
+        pullback_strategy = PullbackStrategy()
         vwap_strategy = VWAPStrategy()
         ml_alpha_strategy = None
         if strategy_filter in ("ml_alpha", "all"):
@@ -455,12 +472,19 @@ class BacktestEngine:
             max_catalyst_risk = float(
                 read_config_value(config_snapshot, "SCREENER_MAX_CATALYST_RISK", 0.25)
             )
+            swing_cat_sl_pct = float(
+                read_config_value(config_snapshot, "SWING_CAT_SL_PCT", 0.09)
+            )
         elif settings is not None:
             max_catalyst_risk = float(
                 getattr(settings, "SCREENER_MAX_CATALYST_RISK", 0.25)
             )
+            swing_cat_sl_pct = float(
+                getattr(settings, "SWING_CAT_SL_PCT", 0.09)
+            )
         else:
             max_catalyst_risk = 0.25
+            swing_cat_sl_pct = 0.09
 
         capital = self.initial_capital
         equity_curve: List[float] = [capital]
@@ -488,6 +512,73 @@ class BacktestEngine:
                 stop_loss = pos["current_sl"]
                 rem_shares = pos["remaining_shares"]
                 is_long = direction == "LONG"
+                eff_lev = pos.get("leverage", self.leverage)
+
+                if pos["strategy"] == "pullback":
+                    pos["highest_price"] = max(pos.get("highest_price", h), h)
+                    pos["lowest_price"] = min(pos.get("lowest_price", l), l)
+                    if l <= stop_loss:
+                        exit_p = stop_loss
+                        trade_pnl = rem_shares * (exit_p - entry_p) * eff_lev
+                        pos["realized_pnl"] += trade_pnl
+                        capital += (rem_shares * entry_p) + trade_pnl
+                        trades.append(SimulatedTrade(
+                            trade_id=pos["id"],
+                            symbol=symbol,
+                            direction=direction,
+                            strategy=pos["strategy"],
+                            entry_date=pos["entry_date"],
+                            entry_price=entry_p,
+                            exit_date=curr_date,
+                            exit_price=exit_p,
+                            shares=pos["total_shares"],
+                            notional=pos["notional"],
+                            initial_sl=pos["initial_sl"],
+                            tp1=pos["tp1"],
+                            tp2=pos["tp2"],
+                            tp3=pos["tp3"],
+                            realized_pnl=round(pos["realized_pnl"], 2),
+                            return_pct=round((pos["realized_pnl"] / pos["notional"]) * 100, 2) if pos["notional"] > 0 else 0.0,
+                            hold_days=pos["hold_days"],
+                            exit_reason="CAT_SL",
+                            tp1_hit=False,
+                            tp2_hit=False,
+                            tp3_hit=False,
+                        ))
+                        continue
+                    curr_sma5 = sma5[i] if i < len(sma5) else None
+                    if (curr_sma5 is not None and c > curr_sma5) or (pos["hold_days"] >= self.max_hold_days):
+                        exit_p = c
+                        trade_pnl = rem_shares * (exit_p - entry_p) * eff_lev
+                        pos["realized_pnl"] += trade_pnl
+                        capital += (rem_shares * entry_p) + trade_pnl
+                        exit_reason = "SMA5_EXIT" if (curr_sma5 is not None and c > curr_sma5) else "MAX_HOLD"
+                        trades.append(SimulatedTrade(
+                            trade_id=pos["id"],
+                            symbol=symbol,
+                            direction=direction,
+                            strategy=pos["strategy"],
+                            entry_date=pos["entry_date"],
+                            entry_price=entry_p,
+                            exit_date=curr_date,
+                            exit_price=exit_p,
+                            shares=pos["total_shares"],
+                            notional=pos["notional"],
+                            initial_sl=pos["initial_sl"],
+                            tp1=pos["tp1"],
+                            tp2=pos["tp2"],
+                            tp3=pos["tp3"],
+                            realized_pnl=round(pos["realized_pnl"], 2),
+                            return_pct=round((pos["realized_pnl"] / pos["notional"]) * 100, 2) if pos["notional"] > 0 else 0.0,
+                            hold_days=pos["hold_days"],
+                            exit_reason=exit_reason,
+                            tp1_hit=False,
+                            tp2_hit=False,
+                            tp3_hit=False,
+                        ))
+                        continue
+                    still_open.append(pos)
+                    continue
 
                 if self.pure_tsl_mode:
                     pos["highest_price"] = max(pos.get("highest_price", h), h)
@@ -751,6 +842,28 @@ class BacktestEngine:
                 signal_dir: Optional[str] = None
                 strategy_name: str = ""
 
+                # 1x Daily Uptrend Pullback Strategy
+                if not signal_dir and strategy_filter in ("pullback", "all"):
+                    pb_sma_val = sma_trend[i] if (i + 1 >= trend_sma_period and i < len(sma_trend) and sma_trend[i] is not None) else 0.0
+                    pb_r2_val = rsi2[i] if (i < len(rsi2) and rsi2[i] is not None) else None
+                    if pb_sma_val > 0 and pb_r2_val is not None:
+                        pb_metrics: Dict[str, Any] = {
+                            "close": curr_c,
+                            "sma150": pb_sma_val,
+                            "sma5": sma5[i] if (i < len(sma5) and sma5[i] is not None) else curr_c,
+                            "rsi2": pb_r2_val,
+                            "atr": curr_atr,
+                            "realized_vol": curr_vol,
+                        }
+                        if candles[i].get("earnings_in_days") is not None:
+                            pb_metrics["earnings_in_days"] = candles[i]["earnings_in_days"]
+                        pb_sig = pullback_strategy.evaluate_candidate(
+                            symbol, pb_metrics, config_snapshot=config_snapshot
+                        )
+                        if pb_sig.is_actionable and pb_sig.catalyst_risk <= max_catalyst_risk:
+                            signal_dir = pb_sig.direction
+                            strategy_name = "pullback"
+
                 # Multi-Factor Strategy: Connors 3-RSI + 20d Trend + Nixtla Forecast + Sentiment
                 if strategy_filter in ("both", "multi_factor"):
                     if curr_r3 is not None and curr_r7 is not None and curr_sma is not None:
@@ -945,7 +1058,20 @@ class BacktestEngine:
                     trade_counter += 1
                     # Enter at next candle open (or today close)
                     entry_p = curr_c
-                    sl_dist = max(2.2 * curr_atr, entry_p * 0.005)
+                    pos_leverage = 1 if strategy_name == "pullback" else self.leverage
+                    if strategy_name == "pullback":
+                        min_sl_pb = min(0.07, swing_cat_sl_pct)
+                        raw_sl_dist = max(3.0 * curr_atr, entry_p * min_sl_pb)
+                        sl_dist = min(entry_p * swing_cat_sl_pct, raw_sl_dist)
+                    else:
+                        raw_sl_dist = 2.2 * curr_atr
+                        if pos_leverage > 1:
+                            min_sl_u = 0.025 / pos_leverage
+                            max_sl_u = 0.080 / pos_leverage
+                        else:
+                            min_sl_u = 0.005
+                            max_sl_u = 0.030
+                        sl_dist = min(entry_p * max_sl_u, max(entry_p * min_sl_u, raw_sl_dist))
                     initial_sl = (entry_p - sl_dist) if signal_dir == "LONG" else (entry_p + sl_dist)
                     stop_dist_pct = abs(entry_p - initial_sl) / entry_p
                     risk_amount = capital * self.max_risk_per_trade
@@ -956,11 +1082,11 @@ class BacktestEngine:
 
                     # Dynamic Volatility Sizing:
                     if curr_vol > 0.05:
-                        effective_vol = max(0.10, self.leverage * curr_vol)
+                        effective_vol = max(0.10, pos_leverage * curr_vol)
                         vol_budget = max_notional * (self.target_vol / effective_vol)
                         target_notional = min(target_notional, vol_budget)
 
-                    shares = max(1.0, round(target_notional / entry_p, 2))
+                    shares = max(0.01, round(target_notional / entry_p, 4)) if target_notional > 0 else 0.0
                     actual_notional = round(shares * entry_p, 2)
 
                     # R targets
@@ -981,6 +1107,7 @@ class BacktestEngine:
                         "entry_price": entry_p,
                         "direction": signal_dir,
                         "strategy": strategy_name,
+                        "leverage": pos_leverage,
                         "total_shares": shares,
                         "remaining_shares": shares,
                         "notional": actual_notional,
@@ -1007,7 +1134,8 @@ class BacktestEngine:
             open_pnl = 0.0
             for pos in open_trades:
                 is_long = pos["direction"] == "LONG"
-                cur_pnl = pos["remaining_shares"] * ((c - pos["entry_price"]) if is_long else (pos["entry_price"] - c)) * self.leverage
+                eff_lev = pos.get("leverage", self.leverage)
+                cur_pnl = pos["remaining_shares"] * ((c - pos["entry_price"]) if is_long else (pos["entry_price"] - c)) * eff_lev
                 open_pnl += pos["realized_pnl"] + cur_pnl + (pos["remaining_shares"] * pos["entry_price"])
             equity_curve.append(capital + open_pnl)
 
@@ -1019,7 +1147,8 @@ class BacktestEngine:
                 rem = pos["remaining_shares"]
                 if rem > 0:
                     is_long = pos["direction"] == "LONG"
-                    pnl = rem * ((last_close - pos["entry_price"]) if is_long else (pos["entry_price"] - last_close)) * self.leverage
+                    eff_lev = pos.get("leverage", self.leverage)
+                    pnl = rem * ((last_close - pos["entry_price"]) if is_long else (pos["entry_price"] - last_close)) * eff_lev
                     pos["realized_pnl"] += pnl
                     capital += (rem * pos["entry_price"]) + pnl
                     trades.append(SimulatedTrade(
@@ -1210,6 +1339,7 @@ def print_comparison_report(comp: Dict[str, BacktestResult]) -> None:
         return
 
     name_map = {
+        "pullback": "1x Daily Uptrend Pullback",
         "baseline": "Baseline (3-RSI/Mom)",
         "multi_factor": "Multi-Factor (Nixtla/Sent)",
         "vwap": "VWAP Session Trend",
@@ -1250,8 +1380,8 @@ def main() -> None:
     parser.add_argument(
         "--strategy",
         type=str,
-        choices=["3rsi", "momentum", "multi_factor", "directional_trend", "vwap", "ml_alpha", "both", "all"],
-        default="both",
+        choices=["pullback", "3rsi", "momentum", "multi_factor", "directional_trend", "vwap", "ml_alpha", "both", "all"],
+        default="pullback",
         help="Strategy to test",
     )
     parser.add_argument("--leverage", type=int, default=3, help="Leverage multiplier (default 3)")

@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -38,10 +38,12 @@ from trading_system.config_schema import (
 )
 from trading_system.dashboard.auth import sanitize_mapping
 from trading_system.data.leveraged_universe import (
+    CORE_1X_UNIVERSE,
     LeveragedUniverse,
     get_currency_display,
     get_ticker_currency,
     normalize_quote_to_eur,
+    resolve_1x_execution_ticker,
 )
 from trading_system.data.trading212_client import (
     AccountCash,
@@ -245,11 +247,19 @@ class Orchestrator:
 
         # ── 0. Data Directory & Control-Plane ConfigBus ──────────
         self._owns_temp_data_dir = False
-        explicit_isolation = data_dir is not None or config_bus is not None
+        bus_data_dir = getattr(config_bus, "data_dir", None) if config_bus is not None else None
+        has_valid_bus_dir = isinstance(bus_data_dir, Path) or (
+            isinstance(bus_data_dir, str) and bool(bus_data_dir.strip())
+        )
+        has_custom_bus_dir = (
+            has_valid_bus_dir
+            and Path(bus_data_dir).resolve() != Path("data").resolve()
+        )
+        explicit_isolation = data_dir is not None or has_custom_bus_dir
         if data_dir is not None:
             self.data_dir = Path(data_dir)
-        elif config_bus is not None:
-            self.data_dir = Path(getattr(config_bus, "data_dir", "data"))
+        elif has_valid_bus_dir:
+            self.data_dir = Path(bus_data_dir)
         elif is_testing:
             self.data_dir = Path(tempfile.mkdtemp(prefix="t212_orch_ctrl_"))
             self._owns_temp_data_dir = True
@@ -395,6 +405,8 @@ class Orchestrator:
             )
 
         self.session_start_equity: Optional[float] = None
+        self._last_session_cb_date: str = ""
+        self._load_daily_cb_state()
         self._last_reconciliation_time: float = 0.0
         self.in_flight_tickers: Set[str] = set()
         self._scan_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="universe_scan")
@@ -494,15 +506,65 @@ class Orchestrator:
             self.dashboard_url if self.enable_dashboard and self.dashboard_url else "DISABLED",
         )
 
+    def _daily_cb_state_path(self) -> Optional[Path]:
+        """Return path to persistent daily circuit-breaker baseline state JSON."""
+        data_dir = getattr(self, "data_dir", None)
+        if not data_dir:
+            return None
+        return Path(data_dir) / "daily_cb_state.json"
+
+    def _load_daily_cb_state(self) -> None:
+        """Load persisted daily circuit-breaker baseline for the current UTC date if present."""
+        path = self._daily_cb_state_path()
+        if path is None or not path.exists():
+            return
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            today_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            eq = float(payload.get("session_start_equity", 0.0) or 0.0)
+            if payload.get("date") == today_date and eq > 0:
+                self.session_start_equity = eq
+                self._last_session_cb_date = today_date
+        except Exception as exc:
+            logger.debug("Could not load daily CB state from %s: %s", path, exc)
+
+    def _save_daily_cb_state(self, date_str: str, session_start_equity: float) -> None:
+        """Atomically persist today's starting equity so intraday restarts preserve daily CB."""
+        path = self._daily_cb_state_path()
+        if path is None or session_start_equity <= 0:
+            return
+        try:
+            _atomic_write_json(
+                path,
+                {
+                    "date": str(date_str),
+                    "session_start_equity": float(session_start_equity),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        except Exception as exc:
+            logger.debug("Could not persist daily CB state to %s: %s", path, exc)
+
     def _rebuild_universe(self, snap: ConfigSnapshot) -> None:
         """Build monitored underlying list from active ConfigSnapshot."""
-        use_lev = bool(getattr(snap, "USE_LEVERAGED_3X", True))
+        use_lev = bool(getattr(snap, "USE_LEVERAGED_3X", False))
+        active_strat = str(
+            getattr(snap, "ACTIVE_STRATEGY", getattr(settings, "ACTIVE_STRATEGY", "pullback")) or ""
+        ).lower()
         watchlist = getattr(snap, "WATCHLIST", None)
         universe_size = int(getattr(snap, "UNIVERSE_SIZE", 100))
-        if use_lev:
-            self.universe = list(watchlist) if watchlist else self.leveraged_universe.get_all_underlyings()
+        if watchlist:
+            self.universe = list(watchlist)
+        elif active_strat == "pullback" or not use_lev:
+            core = list(CORE_1X_UNIVERSE)
+            self.universe = core[:universe_size] if universe_size > 0 else core
         else:
-            self.universe = list(watchlist) if watchlist else DEFAULT_UNIVERSE[:universe_size]
+            all_u = self.leveraged_universe.get_all_underlyings()
+            filtered = [
+                u for u in all_u
+                if self.leveraged_universe.is_underlying_enabled(u, config_snapshot=snap)[0]
+            ]
+            self.universe = filtered[:universe_size] if universe_size > 0 else filtered
 
     def _apply_snapshot_to_runtime(self, snap: ConfigSnapshot) -> None:
         """Update hot-reloadable runtime knobs after a ConfigBus commit."""
@@ -1686,20 +1748,26 @@ class Orchestrator:
             return {}
 
         active_metrics: Dict[str, Dict[str, Any]] = {}
+        active_snap = self.config_bus.active_snapshot() if hasattr(self, "config_bus") else None
+        active_strat = str(
+            getattr(active_snap, "ACTIVE_STRATEGY", getattr(settings, "ACTIVE_STRATEGY", "pullback")) or ""
+        ).lower()
+        need_intraday = active_strat != "pullback"
 
         def _fetch_one(symbol: str) -> tuple[str, Optional[Dict[str, Any]]]:
             try:
                 daily = MarketDataProvider.get_daily_candles(symbol, period="1y")
-                intraday_5m = MarketDataProvider.get_5m_candles(symbol, period="5d")
+                intraday_5m = MarketDataProvider.get_5m_candles(symbol, period="5d") if need_intraday else None
                 metrics = MarketDataProvider.compute_indicators(daily, intraday_data=intraday_5m, symbol=symbol)
-                # Ingest Nixtla 5-day forecast for active underlying if available
-                try:
-                    forecast = MarketDataProvider.get_5day_forecast(symbol)
-                    if forecast and "target_5d" in forecast:
-                        metrics["nixtla_5d_target"] = forecast.get("target_5d")
-                        metrics["nixtla_expected_return_pct"] = forecast.get("expected_return_pct", 0.0)
-                except Exception as f_exc:
-                    logger.debug("Active trade forecast fetch notice for %s: %s", symbol, f_exc)
+                # Ingest Nixtla 5-day forecast for active underlying if running non-pullback strategy
+                if need_intraday:
+                    try:
+                        forecast = MarketDataProvider.get_5day_forecast(symbol)
+                        if forecast and "target_5d" in forecast:
+                            metrics["nixtla_5d_target"] = forecast.get("target_5d")
+                            metrics["nixtla_expected_return_pct"] = forecast.get("expected_return_pct", 0.0)
+                    except Exception as f_exc:
+                        logger.debug("Active trade forecast fetch notice for %s: %s", symbol, f_exc)
                 return symbol, metrics
             except Exception as exc:
                 logger.debug("Active trade metric fetch notice for %s: %s", symbol, exc)
@@ -1753,10 +1821,15 @@ class Orchestrator:
             logger.info("Session-gated filter: 0 assets active in current session window.")
             return {}
 
+        active_strat = str(
+            getattr(snap, "ACTIVE_STRATEGY", getattr(settings, "ACTIVE_STRATEGY", "pullback")) or ""
+        ).lower()
+        need_intraday = active_strat != "pullback"
+
         def _fetch_asset(symbol: str) -> tuple[str, Optional[Dict[str, Any]]]:
             try:
                 daily = MarketDataProvider.get_daily_candles(symbol, period="1y")
-                intraday_5m = MarketDataProvider.get_5m_candles(symbol, period="5d")
+                intraday_5m = MarketDataProvider.get_5m_candles(symbol, period="5d") if need_intraday else None
                 metrics = MarketDataProvider.compute_indicators(daily, intraday_data=intraday_5m, symbol=symbol)
                 if metrics:
                     metrics["is_synthetic"] = MarketDataProvider.is_ticker_synthetic(symbol)
@@ -1932,15 +2005,19 @@ class Orchestrator:
             )
             return None
 
-        # ── 1. Map to Leveraged Execution Ticker (Multi-Tier 5x & 3x Allocation) ──
+        # ── 1. Map to Execution Ticker (1x Core UCITS/Stocks or Multi-Tier 3x/5x) ──
         direction_upper = direction.upper()
         is_short = direction_upper in ("SHORT", "SELL", "BEARISH")
-        use_lev_3x = bool(getattr(snap, "USE_LEVERAGED_3X", getattr(settings, "USE_LEVERAGED_3X", True)))
+        is_pullback_strat = str(strategy_type or "").lower() == "pullback"
+        use_lev_3x = (
+            not is_pullback_strat
+            and bool(getattr(snap, "USE_LEVERAGED_3X", getattr(settings, "USE_LEVERAGED_3X", False)))
+        )
         allow_5x = bool(getattr(snap, "ENABLE_5X_LEVERAGE", False))
         prefer_5x = bool(getattr(snap, "PREFER_5X_LEVERAGE", False))
         max_lev = int(getattr(snap, "MAX_LEVERAGE", 5 if allow_5x else 3))
 
-        target_leverage = 3
+        target_leverage = 1
         if use_lev_3x:
             has_5x = self.leveraged_universe.has_5x_leverage(underlying, direction)
             realized_vol = float(metrics.get("realized_vol") or metrics.get("historical_vol") or 0.25)
@@ -1964,17 +2041,21 @@ class Orchestrator:
                     )
                     return None
                 logger.warning("No paired %dx %s ETP found for %s — using standard mapping", target_leverage, direction, underlying)
-                instrument = self.t212.get_instrument_by_symbol(underlying)
-                t212_ticker = instrument.ticker if instrument else f"{underlying}_US_EQ"
+                t212_ticker = resolve_1x_execution_ticker(underlying)
+                if not t212_ticker:
+                    instrument = self.t212.get_instrument_by_symbol(underlying)
+                    t212_ticker = instrument.ticker if instrument else f"{underlying}_US_EQ"
         else:
             if is_short:
                 logger.warning(
-                    "SHORT signal rejected for %s: direct stock shorting not supported on Trading 212 Invest without inverse ETP",
+                    "SHORT signal rejected for %s: 1x/pullback strategy is strictly long-only on Trading 212 Invest",
                     underlying,
                 )
                 return None
-            instrument = self.t212.get_instrument_by_symbol(underlying)
-            t212_ticker = instrument.ticker if instrument else f"{underlying}_US_EQ"
+            t212_ticker = resolve_1x_execution_ticker(underlying)
+            if not t212_ticker:
+                instrument = self.t212.get_instrument_by_symbol(underlying)
+                t212_ticker = instrument.ticker if instrument else f"{underlying}_US_EQ"
 
         # Authoritative direction validation check: never execute SHORT on a LONG instrument
         resolved_direction = self.leveraged_universe.get_etp_direction(t212_ticker)
@@ -2118,7 +2199,12 @@ class Orchestrator:
                     return False
 
         if self.session_start_equity is None or self.session_start_equity <= 0:
+            self._load_daily_cb_state()
+        if self.session_start_equity is None or self.session_start_equity <= 0:
+            today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             self.session_start_equity = account_total
+            self._last_session_cb_date = today_str
+            self._save_daily_cb_state(today_str, self.session_start_equity)
 
         # Daily Drawdown Circuit Breaker Gate
         if bool(getattr(active_snap, "ENFORCE_DAILY_CIRCUIT_BREAKER", getattr(settings, "ENFORCE_DAILY_CIRCUIT_BREAKER", True))):
@@ -2171,7 +2257,15 @@ class Orchestrator:
             return False
 
         # ── Pre-Execution Market Hours Gate & Auction Buffer ─────
-        max_spread_pct = float(getattr(active_snap, "MAX_BID_ASK_SPREAD_PCT", 0.015))
+        is_pullback_card = str(getattr(card, "strategy_type", "") or "").lower() == "pullback"
+        cfg_max_spread = float(getattr(active_snap, "MAX_BID_ASK_SPREAD_PCT", 0.015))
+        if is_pullback_card:
+            pb_spread = float(
+                getattr(active_snap, "PULLBACK_MAX_SPREAD_PCT", getattr(settings, "PULLBACK_MAX_SPREAD_PCT", 0.006))
+            )
+            max_spread_pct = min(pb_spread, cfg_max_spread)
+        else:
+            max_spread_pct = cfg_max_spread
         if not self.dry_run:
             if not self.t212.is_market_open(card.trading212_ticker):
                 info = Trading212Client.get_market_session_info(card.trading212_ticker)
@@ -2202,9 +2296,75 @@ class Orchestrator:
                     )
                     return False
 
+                close_blackout_mins = int(
+                    getattr(
+                        active_snap,
+                        "ENTRY_CLOSE_BLACKOUT_MINUTES",
+                        getattr(settings, "ENTRY_CLOSE_BLACKOUT_MINUTES", 45),
+                    )
+                )
+                if close_blackout_mins > 0 and session_info.get("close_time_utc"):
+                    close_parts = [int(p) for p in str(session_info["close_time_utc"]).split(":")]
+                    market_close_dt = now_utc.replace(
+                        hour=close_parts[0], minute=close_parts[1], second=0, microsecond=0
+                    )
+                    if market_close_dt <= market_open_dt:
+                        market_close_dt = market_close_dt + timedelta(days=1)
+                    minutes_until_close = (market_close_dt - now_utc).total_seconds() / 60.0
+                    if 0 <= minutes_until_close <= float(close_blackout_mins):
+                        logger.warning(
+                            "Execution held: %s (%s) is within %dm close blackout "
+                            "(closes %s UTC, %.1fm remaining).",
+                            card.trading212_ticker,
+                            session_info.get("exchange"),
+                            close_blackout_mins,
+                            session_info.get("close_time_utc"),
+                            minutes_until_close,
+                        )
+                        self._log_trade(
+                            card,
+                            executed=False,
+                            reason=(
+                                f"Entry close blackout ({session_info.get('exchange')} closes "
+                                f"{session_info.get('close_time_utc')} UTC, {minutes_until_close:.1f}m <= {close_blackout_mins}m)"
+                            ),
+                        )
+                        return False
+
+            # ── Underlying Cash Session Gate & Opening Auction Buffer ──
+            if bool(getattr(active_snap, "ENFORCE_UNDERLYING_SESSION_GATE", True)) and card.ticker:
+                from unittest.mock import NonCallableMock
+                open_buffer = float(getattr(active_snap, "UNDERLYING_OPEN_BUFFER_MINUTES", 15))
+                if isinstance(self.t212, Trading212Client) and not isinstance(self.t212, NonCallableMock):
+                    u_open, u_reason = self.t212.is_underlying_session_open(
+                        card.ticker,
+                        execution_ticker=card.trading212_ticker,
+                        open_buffer_minutes=open_buffer,
+                    )
+                    if not u_open:
+                        logger.warning("Execution held (underlying session gate): %s -> %s", card.trading212_ticker, u_reason)
+                        self._log_trade(card, executed=False, reason=u_reason)
+                        return False
+                elif not self.t212.is_market_open(card.ticker):
+                    u_reason = f"Underlying {card.ticker} cash session is CLOSED"
+                    logger.warning("Execution held (underlying session gate): %s -> %s", card.trading212_ticker, u_reason)
+                    self._log_trade(card, executed=False, reason=u_reason)
+                    return False
+
             # ── Pre-Trade Live Broker Quote & Drift Cross-Check ──────────
             try:
                 live_quote = self.t212.get_quote(card.trading212_ticker)
+                if live_quote and live_quote.get("is_synthetic", False):
+                    logger.critical(
+                        "CRITICAL LIVE QUOTE VETO: Pre-trade quote for %s was synthetic! Refusing order.",
+                        card.trading212_ticker,
+                    )
+                    self._log_trade(
+                        card,
+                        executed=False,
+                        reason="Blocked by Pre-Trade Quote Gate: live quote was synthetic",
+                    )
+                    return False
                 live_ask = float(live_quote.get("ask", 0.0) or 0.0)
                 live_bid = float(live_quote.get("bid", 0.0) or 0.0)
                 live_mid = float(live_quote.get("mid", 0.0) or 0.0)
@@ -2336,9 +2496,11 @@ class Orchestrator:
                 logger.info("[DRY-RUN] Simulated execution for %s: %.3f shares @ $%.2f",
                             card.trading212_ticker, card.position_size_shares, card.entry_price)
 
+            card_atr = getattr(card, "atr", None)
+            effective_atr = float(card_atr) if (card_atr is not None and float(card_atr) > 0) else atr
             reg_fn = self.position_monitor.register_new_trade
             reg_kwargs: Dict[str, Any] = {
-                "atr": atr,
+                "atr": effective_atr,
                 "earnings_in_days": card.earnings_in_days,
                 "fill_price": fill_price,
             }
@@ -2596,7 +2758,8 @@ class Orchestrator:
                     )
                     card = resized
 
-                atr = cand.metrics.get("atr", card.entry_price * 0.02)
+                card_atr = getattr(card, "atr", None)
+                atr = float(card_atr) if (card_atr is not None and float(card_atr) > 0) else (card.entry_price * 0.035)
 
                 # Validate against running capital allocation & latest snapshot
                 val_fn = self.risk_manager.validate_trade
@@ -3256,8 +3419,10 @@ class Orchestrator:
                 now_utc = datetime.now(timezone.utc)
                 snap = self.config_bus.active_snapshot()
 
-                # Daily Circuit Breaker Calendar Date Rollover Reset
+                # Daily Circuit Breaker Calendar Date Rollover Reset (preserving persisted same-day baseline)
                 today_date = now_utc.strftime("%Y-%m-%d")
+                if getattr(self, "_last_session_cb_date", "") != today_date:
+                    self._load_daily_cb_state()
                 if getattr(self, "_last_session_cb_date", "") != today_date:
                     default_eq = self._get_fallback_equity(snap)
                     try:
@@ -3267,11 +3432,20 @@ class Orchestrator:
                         if self.risk_manager:
                             self.risk_manager.reset_circuit_breaker(new_session_equity=new_eq)
                         self._last_session_cb_date = today_date
+                        self._save_daily_cb_state(today_date, new_eq)
                         logger.info("🌅 New trading session (%s): Reset daily circuit breaker. Baseline equity: $%.2f", today_date, new_eq)
                     except Exception as cb_reset_exc:
                         logger.warning("Could not reset session circuit breaker on rollover: %s", cb_reset_exc)
 
-                active_tickers = list(self.position_monitor.positions.keys()) if self.position_monitor.positions else ["QQQ3l_EQ", "SPY_US_EQ"]
+                active_tickers = (
+                    list(self.position_monitor.positions.keys())
+                    if self.position_monitor.positions
+                    else (
+                        ["VUSAa_EQ", "AAPL_US_EQ"]
+                        if (str(getattr(snap, "ACTIVE_STRATEGY", "")).lower() == "pullback" or not getattr(snap, "USE_LEVERAGED_3X", False))
+                        else ["QQQ3l_EQ", "SPY_US_EQ"]
+                    )
+                )
                 market_open = self.t212.is_any_market_open(active_tickers, current_time=now_utc)
 
                 if not market_open and not self.dry_run:
@@ -3373,14 +3547,20 @@ def main() -> None:
     parser.add_argument(
         "--strategy",
         type=str,
-        choices=["vwap", "ml_alpha"],
-        default=getattr(settings, "ACTIVE_STRATEGY", "ml_alpha"),
-        help="Pluggable trading strategy to execute (default: ml_alpha)",
+        choices=["pullback", "vwap", "ml_alpha"],
+        default=getattr(settings, "ACTIVE_STRATEGY", "pullback"),
+        help="Pluggable trading strategy to execute (default: pullback)",
     )
     parser.add_argument("--backtest", action="store_true", help="Run historical strategy backtest simulator and benchmark report")
     parser.add_argument("--backtest-symbol", type=str, default="QQQ", help="Underlying asset symbol to backtest (default: QQQ)")
     parser.add_argument("--backtest-period", type=str, default="1y", help="Historical backtest period (default: 1y)")
-    parser.add_argument("--backtest-strategy", type=str, choices=["vwap", "ml_alpha", "both", "all"], default="ml_alpha", help="Strategy filter to backtest (default: ml_alpha)")
+    parser.add_argument(
+        "--backtest-strategy",
+        type=str,
+        choices=["pullback", "vwap", "ml_alpha", "both", "all"],
+        default=getattr(settings, "ACTIVE_STRATEGY", "pullback"),
+        help="Strategy filter to backtest (default: pullback)",
+    )
     args = parser.parse_args()
 
     if getattr(args, "strategy", None):
@@ -3409,7 +3589,7 @@ def main() -> None:
 
         engine_bt = BacktestEngine(
             initial_capital=settings.DEFAULT_ACCOUNT_EQUITY,
-            leverage=3,
+            leverage=1 if (args.backtest_strategy == "pullback" or not settings.USE_LEVERAGED_3X) else settings.MAX_LEVERAGE,
             max_risk_per_trade=settings.MAX_RISK_PER_TRADE,
             max_position_pct=settings.MAX_POSITION_PCT,
             target_vol=settings.TARGET_ANNUAL_VOLATILITY,
@@ -3419,12 +3599,25 @@ def main() -> None:
         print_backtest_report(res)
         return
 
+    cli_config_bus: Optional[ConfigBus] = None
+    has_cli_strategy = any(a == "--strategy" or a.startswith("--strategy=") for a in sys.argv[1:])
+    if has_cli_strategy and getattr(args, "strategy", None):
+        cli_config_bus = ConfigBus(data_dir=Path("data"))
+        if cli_config_bus.active_snapshot().ACTIVE_STRATEGY != args.strategy:
+            cli_config_bus.commit_patch(
+                {"ACTIVE_STRATEGY": args.strategy},
+                expected_epoch_id=cli_config_bus.active_epoch_id,
+                author="cli",
+                reason="CLI --strategy override",
+            )
+
     engine = Orchestrator(
         dry_run=args.dry_run,
         enable_dashboard=not args.no_dashboard,
         dashboard_port=args.dashboard_port,
         dashboard_host=args.dashboard_host or None,
         open_browser=args.open_browser,
+        config_bus=cli_config_bus,
     )
 
     # Test all 7 notification formats if requested

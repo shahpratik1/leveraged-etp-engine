@@ -70,6 +70,7 @@ class DecisionCard:
     rationale: str                      # Brief text explaining the decision
     strategy_type: str = "ml_alpha"
     leverage: int = 3                   # 3 or 5 (ETP leverage multiplier)
+    atr: Optional[float] = None         # Volatility ATR calibrated to entry_price / execution ETP scale
     earnings_in_days: Optional[float] = None
     realized_vol: Optional[float] = None
     is_synthetic: bool = False          # Flag indicating whether underlying data was synthetically generated
@@ -226,31 +227,36 @@ class RiskManager:
             "config_epoch_id": _read_cfg(config_snapshot, "config_epoch_id", None) if config_snapshot is not None else None,
             "max_risk_per_trade": float(self._resolve_field("max_risk_per_trade", "MAX_RISK_PER_TRADE", 0.015, config_snapshot)),
             "max_position_pct": float(self._resolve_field("max_position_pct", "MAX_POSITION_PCT", 0.20, config_snapshot)),
-            "atr_sl_multiplier": float(self._resolve_field("atr_sl_multiplier", "ATR_SL_MULTIPLIER", 1.5, config_snapshot)),
+            "atr_sl_multiplier": float(self._resolve_field("atr_sl_multiplier", "ATR_SL_MULTIPLIER", 2.2, config_snapshot)),
             "min_sl_pct": float(self._resolve_field("min_sl_pct", "MIN_SL_PCT", 0.005, config_snapshot)),
             "max_sl_pct": float(self._resolve_field("max_sl_pct", "MAX_SL_PCT", 0.03, config_snapshot)),
             "etp_min_sl_pct": float(_read_cfg(source, "ETP_MIN_SL_PCT", 0.025)),
             "etp_max_sl_pct": float(_read_cfg(source, "ETP_MAX_SL_PCT", 0.080)),
+            "swing_cat_sl_pct": float(_read_cfg(source, "SWING_CAT_SL_PCT", 0.09)),
             "tp1_r": float(self._resolve_field("tp1_r", "TP1_R_MULTIPLE", 1.5, config_snapshot)),
             "tp2_r": float(self._resolve_field("tp2_r", "TP2_R_MULTIPLE", 2.5, config_snapshot)),
             "tp3_r": float(self._resolve_field("tp3_r", "TP3_R_MULTIPLE", 3.5, config_snapshot)),
-            "tsl_atr_multiplier": float(self._resolve_field("tsl_atr_multiplier", "TSL_ATR_MULTIPLIER", 1.2, config_snapshot)),
+            "tsl_atr_multiplier": float(self._resolve_field("tsl_atr_multiplier", "TSL_ATR_MULTIPLIER", 1.8, config_snapshot)),
             "tsl_hysteresis_atr_mult": float(self._resolve_field("tsl_hysteresis_atr_mult", "TSL_HYSTERESIS_ATR_MULT", 0.5, config_snapshot)),
             "target_annual_volatility": float(self._resolve_field("target_annual_volatility", "TARGET_ANNUAL_VOLATILITY", 0.20, config_snapshot)),
             "enforce_spread_gate": bool(self._resolve_field("enforce_spread_gate", "ENFORCE_SPREAD_GATE", True, config_snapshot)),
             "max_bid_ask_spread_pct": float(self._resolve_field("max_bid_ask_spread_pct", "MAX_BID_ASK_SPREAD_PCT", 0.0150, config_snapshot)),
+            "pullback_max_spread_pct": float(_read_cfg(source, "PULLBACK_MAX_SPREAD_PCT", 0.0060)),
             "max_spread_to_stop_ratio": float(self._resolve_field("max_spread_to_stop_ratio", "MAX_SPREAD_TO_STOP_RATIO", 0.50, config_snapshot)),
             "enforce_correlation_limits": bool(self._resolve_field("enforce_correlation_limits", "ENFORCE_CORRELATION_LIMITS", True, config_snapshot)),
             "max_sector_positions": int(self._resolve_field("max_sector_positions", "MAX_SECTOR_POSITIONS", 4, config_snapshot)),
+            "max_open_positions": int(_read_cfg(source, "MAX_OPEN_POSITIONS", 4)),
+            "min_order_notional": float(_read_cfg(source, "MIN_ORDER_NOTIONAL", 100.0)),
             "max_portfolio_beta_heat": float(self._resolve_field("max_portfolio_beta_heat", "MAX_PORTFOLIO_BETA_HEAT", 6.0, config_snapshot)),
             "enforce_daily_circuit_breaker": bool(self._resolve_field("enforce_daily_circuit_breaker", "ENFORCE_DAILY_CIRCUIT_BREAKER", True, config_snapshot)),
             "daily_max_drawdown_pct": float(self._resolve_field("daily_max_drawdown_pct", "DAILY_MAX_DRAWDOWN_PCT", 0.02, config_snapshot)),
             "trade_loss_cooldown_seconds": float(self._resolve_field("trade_loss_cooldown_seconds", "TRADE_LOSS_COOLDOWN_SECONDS", 3600.0, config_snapshot)),
             "enable_5x_leverage": bool(_read_cfg(source, "ENABLE_5X_LEVERAGE", False)),
             "prefer_5x_leverage": bool(_read_cfg(source, "PREFER_5X_LEVERAGE", False)),
-            "use_leveraged_3x": bool(_read_cfg(source, "USE_LEVERAGED_3X", True)),
+            "use_leveraged_3x": bool(_read_cfg(source, "USE_LEVERAGED_3X", False)),
             "max_leverage": int(_read_cfg(source, "MAX_LEVERAGE", 3)),
             "pure_tsl_mode": bool(_read_cfg(source, "PURE_TSL_MODE", True)),
+            "simple_swing_exit_mode": bool(_read_cfg(source, "SIMPLE_SWING_EXIT_MODE", True)),
         }
 
     def get_etp_sl_bounds(
@@ -259,6 +265,48 @@ class RiskManager:
         """Return resolved (ETP_MIN_SL_PCT, ETP_MAX_SL_PCT) stop clamp bounds."""
         params = self._resolve_params(config_snapshot)
         return params["etp_min_sl_pct"], params["etp_max_sl_pct"]
+
+    def _get_universe(self):
+        """Lazily initialize and cache a shared LeveragedUniverse instance."""
+        if not hasattr(self, "_cached_universe") or self._cached_universe is None:
+            from trading_system.data.leveraged_universe import LeveragedUniverse
+            self._cached_universe = LeveragedUniverse()
+        return self._cached_universe
+
+    def _resolve_underlying_symbol(self, symbol: str, existing_pos: Any = None) -> str:
+        """Resolve an ETP execution ticker or position to its canonical uppercase underlying."""
+        explicit_u = getattr(existing_pos, "underlying", None) if existing_pos is not None else None
+        if isinstance(explicit_u, str) and explicit_u.strip():
+            return self._get_universe().resolve_underlying(explicit_u.strip())
+        clean = (symbol or "").strip().upper()
+        if not clean:
+            return ""
+        return self._get_universe().resolve_underlying(clean)
+
+    def _is_leveraged_etp_ticker(self, ticker: str, leverage: Optional[int] = None) -> bool:
+        """Return True when ticker resolves to a leveraged ETP execution instrument or leverage > 1."""
+        if leverage is not None and leverage > 1:
+            return True
+        clean = (ticker or "").strip().upper()
+        if not clean:
+            return False
+        from trading_system.data.leveraged_universe import resolve_1x_underlying
+        if "_US_EQ" in clean or resolve_1x_underlying(clean) is not None:
+            return False
+        if self._get_universe().get_pair_for_etp(clean) is not None:
+            return True
+        if clean.endswith(("L_EQ", "M_EQ", "D_EQ", "S_EQ", "P_EQ", "A_EQ")):
+            etp_prefixes = (
+                "3", "5", "QQQ", "SQQ", "SSP", "AVG3", "ARM3", "ION3", "RGT3",
+                "RKL3", "OKL3", "CRW3", "SMR3", "NBI3", "QBT3", "HOD3", "LLY3",
+                "RHM3", "URA3", "SLM3", "BLC3", "JOB3", "CRC3", "BMN3", "IRN3",
+                "DRM3", "MAR3", "KLA3", "ORC3", "QCO3", "2MUE", "2BRE", "GPT",
+                "AMD3", "SM3", "TS3", "GS2", "VIS", "ELON", "MAG7", "U3O8",
+                "SHRT", "LVR", "SPCX", "AAP3", "AAPS", "NVD3", "MSF3", "NFL3", "CRM3", "SKOR", "JPN", "INDS",
+                "BTC3", "ETH3", "WDC", "IBM", "LUNA",
+            )
+            return clean.startswith(etp_prefixes)
+        return False
 
     def check_circuit_breaker(
         self,
@@ -370,19 +418,37 @@ class RiskManager:
         direction: str = "LONG",
         ticker: str = "",
         config_snapshot: Optional[ConfigSnapshot] = None,
+        leverage: Optional[int] = None,
+        strategy_type: str = "",
     ) -> float:
-        """Calculate stop loss based on ATR, bounded between min_sl_pct and max_sl_pct.
+        """Calculate stop loss based on ATR and bounded stop distance.
 
-        For LONG:  SL = Entry - clamp(multiplier * ATR, Entry * min_sl_pct, Entry * max_sl_pct)
-        For SHORT (if CFD): SL = Entry + clamp(multiplier * ATR, Entry * min_sl_pct, Entry * max_sl_pct)
-        Note: When buying an Inverse 3x/5x ETP, treat the ETP as a Long position with respect to its own price.
+        For leveraged 3x/5x ETPs, applies (ETP_MIN_SL_PCT, ETP_MAX_SL_PCT).
+        For 1x daily ``pullback`` entries, uses a wide catastrophe stop cap
+        ``SWING_CAT_SL_PCT`` (default 9%, 5% floor) so 2-day pullback dips are not
+        stopped out by intraday volatility.
         """
         params = self._resolve_params(config_snapshot)
+        is_etp = self._is_leveraged_etp_ticker(ticker, leverage=leverage)
+        is_pullback = str(strategy_type or "").lower() == "pullback" and not is_etp
+        if is_etp:
+            min_sl_bound = params["etp_min_sl_pct"]
+            max_sl_bound = params["etp_max_sl_pct"]
+            atr_mult = params["atr_sl_multiplier"]
+        elif is_pullback:
+            max_sl_bound = params["swing_cat_sl_pct"]
+            min_sl_bound = min(0.07, max_sl_bound)
+            atr_mult = max(3.0, params["atr_sl_multiplier"])
+        else:
+            min_sl_bound = params["min_sl_pct"]
+            max_sl_bound = params["max_sl_pct"]
+            atr_mult = params["atr_sl_multiplier"]
+
         raw_sl_distance = max(
-            params["atr_sl_multiplier"] * atr,
-            entry_price * params["min_sl_pct"],
+            atr_mult * atr,
+            entry_price * min_sl_bound,
         )
-        max_distance = entry_price * params["max_sl_pct"]
+        max_distance = entry_price * max_sl_bound
         sl_distance = min(raw_sl_distance, max_distance)
         is_cfd_short = self.is_true_short_contract(ticker=ticker, direction=direction)
         if is_cfd_short:
@@ -606,10 +672,14 @@ class RiskManager:
         if raw_shares > max_shares:
             raw_shares = max_shares
 
+        from trading_system.data.leveraged_universe import resolve_1x_underlying
+        clean_t = (ticker or "").strip().upper()
+        is_explicit_1x = bool(clean_t) and ("_US_EQ" in clean_t or resolve_1x_underlying(clean_t) is not None)
+        known_fiat = bool(currency and currency.upper() in ("EUR", "USD"))
         is_gbx_or_lse = (
             (currency and currency.upper() in ("GBX", "GBP"))
-            or (ticker and (ticker in GBX_TICKERS or ticker.endswith("l_EQ") or ticker.endswith(".L")))
-            or (entry_price > 500.0)
+            or (not is_explicit_1x and ticker and (ticker in GBX_TICKERS or ticker.endswith("l_EQ") or ticker.endswith(".L")))
+            or (not known_fiat and not is_explicit_1x and entry_price > 500.0)
             or (abs(entry_price - 93.97) < 1.0)
         )
         if is_gbx_or_lse and raw_shares >= 1.0:
@@ -622,12 +692,17 @@ class RiskManager:
                 shares = math.floor(raw_shares * 100.0) / 100.0
             if shares * price_in_eur > max_position_notional + 1e-4:
                 shares = float(math.floor(raw_shares))
-        else:
+        elif is_gbx_or_lse:
             shares = max(1.0, round(raw_shares, 2)) if position_notional > 0 else 0.0
+        else:
+            shares = round(raw_shares, 2) if position_notional > 0 else 0.0
 
         actual_notional = round(shares * price_in_eur, 2)
-        if actual_notional > max_position_notional + 0.01 and shares > 1.0:
-            shares = float(math.floor(max_position_notional / price_in_eur))
+        if actual_notional > max_position_notional + 0.01:
+            if is_gbx_or_lse and shares > 1.0:
+                shares = float(math.floor(max_position_notional / price_in_eur))
+            elif not is_gbx_or_lse and price_in_eur > 0:
+                shares = math.floor((max_position_notional / price_in_eur) * 100.0) / 100.0
             actual_notional = round(shares * price_in_eur, 2)
 
         eur_scale = price_in_eur / entry_price if entry_price > 0 else 1.0
@@ -643,20 +718,32 @@ class RiskManager:
         metrics: Dict[str, Any],
         debate_outcome: Optional[Any] = None,
         account_equity: float = 0.0,
-        strategy_type: str = "ml_alpha",
+        strategy_type: Optional[str] = None,
         leverage: Optional[int] = None,
         config_snapshot: Optional[ConfigSnapshot] = None,
     ) -> DecisionCard:
         """Generate a complete DecisionCard from technical metrics and quantitative signal sizing."""
+        from trading_system.config import settings
+
         params = self._resolve_params(config_snapshot)
         epoch_id: Optional[str] = params["config_epoch_id"]
+        cfg_source = config_snapshot if config_snapshot is not None else settings
+        resolved_strategy = (
+            strategy_type
+            or str(_read_cfg(cfg_source, "ACTIVE_STRATEGY", getattr(settings, "ACTIVE_STRATEGY", "pullback")))
+        )
+        explicit_etp_requested = (
+            str(strategy_type or "").lower() != "pullback"
+            and bool(trading212_ticker)
+            and self._is_leveraged_etp_ticker(trading212_ticker, leverage=leverage)
+        )
+        is_pullback_strategy = str(resolved_strategy).lower() == "pullback" and not explicit_etp_requested
 
         atr = _safe_float(metrics.get("atr"), 0.0) or 0.0
 
-        # Multi-Tier Allocation: Support both 3x and 5x dynamically based on conviction and volatility
-        from trading_system.data.leveraged_universe import LeveragedUniverse
-
-        universe = LeveragedUniverse()
+        # Multi-Tier Allocation: 1x core stocks/UCITS ETFs by default for pullback;
+        # preserve explicit 3x/5x resolution for leveraged strategies or ETP callers.
+        universe = self._get_universe()
         has_5x = universe.has_5x_leverage(ticker, direction)
         enable_5x = params["enable_5x_leverage"]
         prefer_5x = params["prefer_5x_leverage"]
@@ -670,7 +757,9 @@ class RiskManager:
         rvol_raw = metrics.get("realized_vol") if metrics.get("realized_vol") is not None else metrics.get("historical_vol")
         realized_vol = _safe_float(rvol_raw, 0.25) or 0.25
 
-        if has_5x and enable_5x and max_lev >= 5:
+        if is_pullback_strategy or leverage == 1:
+            resolved_leverage = 1
+        elif has_5x and enable_5x and max_lev >= 5 and (use_3x or explicit_etp_requested):
             if leverage == 5:
                 resolved_leverage = 5
             elif leverage == 3:
@@ -679,39 +768,106 @@ class RiskManager:
                 resolved_leverage = 5
             else:
                 resolved_leverage = 3
+        elif (use_3x or explicit_etp_requested) and max_lev >= 3:
+            resolved_leverage = 3
         else:
-            resolved_leverage = 3 if (use_3x and max_lev >= 3) else 1
+            resolved_leverage = 1
 
         sanitized_t212_ticker: Optional[str] = None
-        if enable_5x and resolved_leverage >= 5:
-            pair = universe.get_pair_for_underlying(ticker)
-            if pair and pair.has_5x:
-                dir_u = direction.upper()
-                if dir_u in ("LONG", "BUY", "BULLISH") and pair.long_5x_ticker:
-                    sanitized_t212_ticker = pair.long_5x_ticker
-                elif dir_u in ("SHORT", "SELL", "BEARISH") and pair.short_5x_ticker and pair.short_5x_ticker != "None":
-                    sanitized_t212_ticker = pair.short_5x_ticker
-        if not sanitized_t212_ticker:
-            sanitized_t212_ticker = (
-                universe.get_execution_ticker(ticker, direction, leverage=resolved_leverage)
-                or trading212_ticker
-            )
+        if resolved_leverage == 1:
+            from trading_system.data.leveraged_universe import resolve_1x_execution_ticker
+            if (
+                trading212_ticker
+                and not self._is_leveraged_etp_ticker(trading212_ticker, leverage=1)
+                and trading212_ticker.upper() != ticker.upper()
+            ):
+                sanitized_t212_ticker = trading212_ticker
+            else:
+                sanitized_t212_ticker = resolve_1x_execution_ticker(ticker) or trading212_ticker or ticker
+        else:
+            if enable_5x and resolved_leverage >= 5:
+                pair = universe.get_pair_for_underlying(ticker)
+                if pair and pair.has_5x:
+                    dir_u = direction.upper()
+                    if dir_u in ("LONG", "BUY", "BULLISH") and pair.long_5x_ticker:
+                        sanitized_t212_ticker = pair.long_5x_ticker
+                    elif dir_u in ("SHORT", "SELL", "BEARISH") and pair.short_5x_ticker and pair.short_5x_ticker != "None":
+                        sanitized_t212_ticker = pair.short_5x_ticker
+            if not sanitized_t212_ticker:
+                sanitized_t212_ticker = (
+                    universe.get_execution_ticker(ticker, direction, leverage=resolved_leverage)
+                    or trading212_ticker
+                )
 
         # Query live quote and currency of execution ticker before sizing
         from trading_system.data.trading212_client import MarketDataProvider
         etp_quote = MarketDataProvider.get_quote(sanitized_t212_ticker)
         etp_price = _safe_float(etp_quote.get("price") if etp_quote else None, 0.0) or 0.0
         etp_currency = (etp_quote.get("currency") if etp_quote else "") or universe.get_ticker_currency(sanitized_t212_ticker)
+        quote_is_synthetic = bool(etp_quote and etp_quote.get("is_synthetic", False))
+        is_synthetic_flag = bool(
+            MarketDataProvider.is_ticker_synthetic(ticker)
+            or MarketDataProvider.is_ticker_synthetic(sanitized_t212_ticker)
+            or quote_is_synthetic
+        )
+        if is_synthetic_flag and bool(getattr(settings, "USE_LIVE", False)):
+            logger.critical(
+                "Synthetic quote veto in live mode for %s (%s): refusing DO_NOT_TRADE card.",
+                sanitized_t212_ticker, ticker,
+            )
+            return DecisionCard(
+                ticker=ticker,
+                trading212_ticker=sanitized_t212_ticker,
+                direction=direction.upper(),
+                decision="DO_NOT_TRADE",
+                entry_price=0.0,
+                stop_loss=0.0,
+                trailing_stop_loss=0.0,
+                stop_distance_pct=0.0,
+                take_profit_1=0.0,
+                take_profit_2=0.0,
+                take_profit_3=0.0,
+                position_size_shares=0.0,
+                position_notional=0.0,
+                risk_amount=0.0,
+                risk_pct_of_equity=0.0,
+                conviction_score=0.0,
+                rationale="Synthetic quote rejected in live trading mode.",
+                strategy_type=resolved_strategy,
+                leverage=resolved_leverage,
+                is_synthetic=True,
+                config_epoch_id=epoch_id,
+                gate_rejections=[
+                    {
+                        "gate_id": "synthetic_quote_veto",
+                        "param_keys": [],
+                        "observed": True,
+                        "threshold": False,
+                        "label": "Live Quote Verification",
+                        "ticker": ticker,
+                    }
+                ],
+            )
 
         underlying_price = _safe_float(metrics.get("close"), 0.0) or 0.0
-        is_derivative_etp = sanitized_t212_ticker.upper() != ticker.upper()
+        is_derivative_etp = (
+            resolved_leverage > 1
+            and sanitized_t212_ticker.upper() != ticker.upper()
+            and self._is_leveraged_etp_ticker(sanitized_t212_ticker, leverage=resolved_leverage)
+        )
+        effective_lev = max(
+            1,
+            resolved_leverage
+            if (is_derivative_etp or universe.get_pair_for_etp(sanitized_t212_ticker) is not None)
+            else 1,
+        )
         if etp_price > 0:
             actual_entry_price = etp_price
             if underlying_price > 0 and atr > 0:
                 atr_ratio = atr / underlying_price
-                etp_atr = actual_entry_price * atr_ratio
+                etp_atr = actual_entry_price * atr_ratio * effective_lev
             else:
-                etp_atr = atr if atr > 0 else (actual_entry_price * 0.02)
+                etp_atr = atr if atr > 0 else (actual_entry_price * 0.02 * effective_lev)
         elif is_derivative_etp:
             # Scale guard: Derivative/inverse ETP quote is missing; never fall back to underlying price
             # as it creates catastrophic scale mismatches (e.g. ETH-USD $2310 vs ETH3EUR €5.70).
@@ -744,8 +900,9 @@ class RiskManager:
                 risk_pct_of_equity=0.0,
                 conviction_score=0.0,
                 rationale="Scale guard veto: Invalid or unresolvable ETP execution price.",
-                strategy_type=strategy_type,
+                strategy_type=resolved_strategy,
                 leverage=resolved_leverage,
+                is_synthetic=is_synthetic_flag,
                 config_epoch_id=epoch_id,
                 gate_rejections=[
                     {
@@ -765,6 +922,8 @@ class RiskManager:
             direction=direction,
             ticker=sanitized_t212_ticker,
             config_snapshot=config_snapshot,
+            leverage=effective_lev,
+            strategy_type=resolved_strategy,
         )
         stop_distance_pct = (
             abs(actual_entry_price - stop_loss) / actual_entry_price if actual_entry_price > 0 else 0.0
@@ -780,7 +939,7 @@ class RiskManager:
         if debate_outcome is None:
             consensus = "BUY_ENTRY" if direction.upper() in ("LONG", "BUY", "BULLISH") else "SELL_ENTRY"
             conviction_score = _safe_float(metrics.get("confidence") or metrics.get("overall_confidence"), 0.85) or 0.85
-            synthesis = f"Quantitative {strategy_type.upper()} signal verified for {ticker}."
+            synthesis = f"Quantitative {resolved_strategy.upper()} signal verified for {ticker}."
             winning_side = "bull" if direction.upper() in ("LONG", "BUY", "BULLISH") else "bear"
         else:
             consensus = getattr(debate_outcome, "consensus_decision", "DO_NOT_TRADE")
@@ -862,11 +1021,12 @@ class RiskManager:
             risk_pct_of_equity=risk_pct_of_equity,
             conviction_score=conviction_score,
             rationale=synthesis,
-            strategy_type=strategy_type,
+            strategy_type=resolved_strategy,
             leverage=resolved_leverage,
+            atr=round(etp_atr, 4) if etp_atr and etp_atr > 0 else None,
             earnings_in_days=_safe_float(metrics.get("earnings_in_days"), None),
             realized_vol=realized_vol,
-            is_synthetic=MarketDataProvider.is_ticker_synthetic(ticker),
+            is_synthetic=is_synthetic_flag,
             timestamp=datetime.now(timezone.utc).isoformat(),
             config_epoch_id=epoch_id,
             gate_rejections=card_rejections,
@@ -898,6 +1058,57 @@ class RiskManager:
                 "Entry Decision Required",
             )
             return False, f"Decision is {card.decision}, not an entry decision"
+
+        from trading_system.config import settings
+        cfg_src = config_snapshot if config_snapshot is not None else settings
+        is_pullback_card = str(getattr(card, "strategy_type", "") or "").lower() == "pullback"
+
+        if is_pullback_card and str(getattr(card, "direction", "") or "").upper() in ("SHORT", "SELL", "BEARISH"):
+            _append_card_rejection(
+                card,
+                "long_only_pullback_gate",
+                ["ACTIVE_STRATEGY"],
+                card.direction,
+                "LONG",
+                "Pullback Strategy Long-Only",
+            )
+            return False, f"Pullback strategy is strictly long-only; rejected {card.direction} on {card.ticker}"
+
+        if bool(getattr(settings, "USE_LIVE", False)) and getattr(card, "is_synthetic", False):
+            _append_card_rejection(
+                card,
+                "synthetic_quote_veto",
+                [],
+                True,
+                False,
+                "Synthetic Market Data Gate",
+            )
+            return False, f"Synthetic quote rejected for live order on {card.trading212_ticker}"
+
+        max_open = params["max_open_positions"]
+        if len(existing_positions) >= max_open:
+            _append_card_rejection(
+                card,
+                "max_open_positions_gate",
+                ["MAX_OPEN_POSITIONS"],
+                len(existing_positions),
+                max_open,
+                "Max Open Positions Gate",
+            )
+            return False, f"Max concurrent open positions reached ({len(existing_positions)} >= {max_open})"
+
+        if is_pullback_card or int(getattr(card, "leverage", 1) or 1) == 1:
+            min_notional = params["min_order_notional"]
+            if card.position_notional < min_notional:
+                _append_card_rejection(
+                    card,
+                    "min_notional_gate",
+                    ["MIN_ORDER_NOTIONAL"],
+                    round(card.position_notional, 2),
+                    min_notional,
+                    "Minimum Order Notional",
+                )
+                return False, f"Order notional EUR {card.position_notional:.2f} below minimum EUR {min_notional:.2f}"
 
         # 1. Anti-Churn Loss Cooldown Gate
         in_cooldown, remaining_sec = self.is_in_loss_cooldown(card.trading212_ticker, card.ticker)
@@ -932,13 +1143,18 @@ class RiskManager:
 
         # 3. Bid-Ask Spread Gate & Spread-to-Stop Ratio Gate
         if params["enforce_spread_gate"] and spread_pct is not None:
-            max_spread = params["max_bid_ask_spread_pct"]
+            if is_pullback_card:
+                max_spread = min(params["pullback_max_spread_pct"], params["max_bid_ask_spread_pct"])
+                spread_param_key = "PULLBACK_MAX_SPREAD_PCT"
+            else:
+                max_spread = params["max_bid_ask_spread_pct"]
+                spread_param_key = "MAX_BID_ASK_SPREAD_PCT"
             max_ratio = params["max_spread_to_stop_ratio"]
             if spread_pct > max_spread:
                 _append_card_rejection(
                     card,
                     "spread_gate",
-                    ["ENFORCE_SPREAD_GATE", "MAX_BID_ASK_SPREAD_PCT"],
+                    ["ENFORCE_SPREAD_GATE", spread_param_key],
                     round(spread_pct, 6),
                     max_spread,
                     "Max Bid-Ask Spread Gate",
@@ -1008,9 +1224,14 @@ class RiskManager:
             )
             return False, "Stop distance percentage is below minimum allowed"
 
-        # Check existing positions to avoid duplicate exposure
+        # Check existing positions to avoid duplicate or opposing exposure on the same underlying
+        allow_opposing = bool(_read_cfg(cfg_src, "ALLOW_OPPOSING_UNDERLYING_POSITIONS", False))
+        card_underlying = (
+            self._resolve_underlying_symbol(card.ticker)
+            or self._resolve_underlying_symbol(card.trading212_ticker)
+        )
         for pos in existing_positions:
-            pos_ticker = getattr(pos, "ticker", None)
+            pos_ticker = getattr(pos, "ticker", None) or ""
             if pos_ticker == card.trading212_ticker or pos_ticker == card.ticker:
                 _append_card_rejection(
                     card,
@@ -1022,10 +1243,25 @@ class RiskManager:
                 )
                 return False, f"Already holding a position in {card.trading212_ticker}"
 
+            if not allow_opposing and pos_ticker:
+                pos_underlying = self._resolve_underlying_symbol(pos_ticker, pos)
+                if pos_underlying and card_underlying and pos_underlying == card_underlying:
+                    _append_card_rejection(
+                        card,
+                        "duplicate_position_gate",
+                        ["ALLOW_OPPOSING_UNDERLYING_POSITIONS"],
+                        f"{card.trading212_ticker} ({card_underlying})",
+                        "unique_underlying",
+                        "Same-Underlying Exposure Gate",
+                    )
+                    return False, (
+                        f"Already holding exposure to underlying {card_underlying} via {pos_ticker}; "
+                        f"blocking simultaneous/opposing {card.trading212_ticker} ({card.direction})"
+                    )
+
         # 3. Sector Concentration & Aggregate Beta Heat Limits
         if params["enforce_correlation_limits"]:
-            from trading_system.data.leveraged_universe import LeveragedUniverse
-            univ = LeveragedUniverse()
+            univ = self._get_universe()
             candidate_sector = univ.get_category_for_symbol(card.ticker)
 
             sector_count = 0

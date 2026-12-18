@@ -188,23 +188,34 @@ class Test5mStrategyPipeline(unittest.TestCase):
         self.assertGreater(len(screener_vwap.scan_universe(universe_metrics)), 0)
 
     def test_orchestrator_ingests_5m_candles_and_broadcasts_5m_step(self):
-        """Orchestrator uses get_5m_candles for universe + active trades and broadcasts 5m label."""
-        orch = Orchestrator(dry_run=True, enable_dashboard=False)
-        daily = _make_daily_bars(n=60)
-        m5 = MarketDataProvider._generate_synthetic_candles("SPY", interval="5m")
+        """Orchestrator uses get_5m_candles for universe + active trades under VWAP/3x and broadcasts 5m label."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            from trading_system.config_bus import ConfigBus
 
-        events = []
-        with patch.object(orch, "_broadcast_sse", side_effect=lambda ev, data: events.append((ev, data))):
-            with patch("trading_system.orchestrator.Trading212Client.is_asset_session_active", side_effect=lambda s: s == "SPY"):
-                with patch("trading_system.orchestrator.MarketDataProvider.get_daily_candles", return_value=daily):
-                    with patch("trading_system.orchestrator.MarketDataProvider.get_5m_candles", return_value=m5) as mock_5m:
-                        with patch("trading_system.orchestrator.MarketDataProvider.get_days_to_earnings", return_value=None):
-                            orch._scan_and_deliberate()
-                            mock_5m.assert_called_with("SPY", period="5d")
+            bus = ConfigBus(data_dir=tmpdir, ignore_process_env=True)
+            bus.commit_patch(
+                {"ACTIVE_STRATEGY": "vwap", "USE_LEVERAGED_3X": True},
+                expected_epoch_id=bus.active_epoch_id,
+            )
+            orch = Orchestrator(dry_run=True, enable_dashboard=False, config_bus=bus, data_dir=tmpdir)
+            try:
+                daily = _make_daily_bars(n=60)
+                m5 = MarketDataProvider._generate_synthetic_candles("SPY", interval="5m")
 
-        step2 = [d for ev, d in events if ev == "pipeline_progress" and d.get("step") == 2]
-        self.assertTrue(step2)
-        self.assertIn("5m", step2[0]["detail"])
+                events = []
+                with patch.object(orch, "_broadcast_sse", side_effect=lambda ev, data: events.append((ev, data))):
+                    with patch("trading_system.orchestrator.Trading212Client.is_asset_session_active", side_effect=lambda s: s == "SPY"):
+                        with patch("trading_system.orchestrator.MarketDataProvider.get_daily_candles", return_value=daily):
+                            with patch("trading_system.orchestrator.MarketDataProvider.get_5m_candles", return_value=m5) as mock_5m:
+                                with patch("trading_system.orchestrator.MarketDataProvider.get_days_to_earnings", return_value=None):
+                                    orch._scan_and_deliberate()
+                                    mock_5m.assert_called_with("SPY", period="5d")
+
+                step2 = [d for ev, d in events if ev == "pipeline_progress" and d.get("step") == 2]
+                self.assertTrue(step2)
+                self.assertIn("5m", step2[0]["detail"])
+            finally:
+                orch.shutdown()
 
 
 if __name__ == "__main__":

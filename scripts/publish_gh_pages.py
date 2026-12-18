@@ -217,7 +217,7 @@ def send_startup_notification(pages_url: str) -> None:
     pages_url = pages_url.strip()
     if not pages_url:
         return
-    strat = os.environ.get("STRATEGY_CHOICE", "ml_alpha").strip() or "ml_alpha"
+    strat = os.environ.get("STRATEGY_CHOICE", "pullback").strip() or "pullback"
     mode = "LIVE" if os.environ.get("USE_LIVE", "false").lower() == "true" else "DEMO"
     msg = f"📊 Live Dashboard Online ({strat} | {mode} | Read-Only GitHub Pages)\n👉 {pages_url}"
 

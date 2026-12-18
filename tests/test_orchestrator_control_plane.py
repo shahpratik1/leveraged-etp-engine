@@ -321,6 +321,8 @@ class TestLeveragedUniverseDynamic5x(unittest.TestCase):
                     # Explicitly using a snapshot with ENABLE_5X_LEVERAGE=False must NOT leak settings=True or old True fallback
                     snap_no_5x = ConfigSnapshot.from_dict({
                         "config_epoch_id": "ep_off",
+                        "ACTIVE_STRATEGY": "ml_alpha",
+                        "USE_LEVERAGED_3X": True,
                         "ENABLE_5X_LEVERAGE": False,
                         "MAX_LEVERAGE": 3,
                         "ENABLE_FINNHUB_FUNDAMENTALS": False,
@@ -337,6 +339,8 @@ class TestLeveragedUniverseDynamic5x(unittest.TestCase):
                 with patch.object(settings, "ENABLE_5X_LEVERAGE", False):
                     snap_5x = ConfigSnapshot.from_dict({
                         "config_epoch_id": "ep_on",
+                        "ACTIVE_STRATEGY": "ml_alpha",
+                        "USE_LEVERAGED_3X": True,
                         "ENABLE_5X_LEVERAGE": True,
                         "PREFER_5X_LEVERAGE": True,
                         "MAX_LEVERAGE": 5,

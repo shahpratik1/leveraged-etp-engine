@@ -6,6 +6,7 @@ risk and universe management parameters, and API base URL resolution.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -113,6 +114,11 @@ def collect_settings_invariant_errors(source: Any) -> List[Dict[str, str]]:
         "STRATEGY_SHORT_BASE_CONVICTION",
         "STRATEGY_MACRO_TAILWIND_BONUS",
         "DIRECTIONAL_MAX_CONVICTION",
+        "MIN_VWAP_DIST_PCT",
+        "MAX_VWAP_DIST_PCT",
+        "VWAP_MAX_RSI3_LONG",
+        "VWAP_MIN_RSI3_SHORT",
+        "VWAP_MAX_REALIZED_VOL",
         "REGIME_BREAKOUT_ADX_MIN",
         "HIGH_VOL_MAX_REALIZED_VOL",
         "HIGH_VOL_MAX_ATR_SPIKE_RATIO",
@@ -129,11 +135,15 @@ def collect_settings_invariant_errors(source: Any) -> List[Dict[str, str]]:
         "MIN_OVERNIGHT_PROFIT_CUSHION_PCT",
         "RATE_LIMIT_INTER_CALL_DELAY",
         "MAX_BID_ASK_SPREAD_PCT",
+        "PULLBACK_MAX_SPREAD_PCT",
         "MAX_SPREAD_TO_STOP_RATIO",
         "TRADE_LOSS_COOLDOWN_SECONDS",
         "MIN_HOLD_SECONDS",
         "MAX_PORTFOLIO_BETA_HEAT",
         "DAILY_MAX_DRAWDOWN_PCT",
+        "PULLBACK_MAX_RSI2",
+        "SWING_CAT_SL_PCT",
+        "MIN_ORDER_NOTIONAL",
     )
     non_finite_keys: set[str] = set()
     for fk in float_keys:
@@ -171,6 +181,26 @@ def collect_settings_invariant_errors(source: Any) -> List[Dict[str, str]]:
         _err("MIN_SL_PCT", "out_of_bounds", f"MIN_SL_PCT must be positive, got {min_sl}")
     if "MIN_SL_PCT" not in non_finite_keys and "MAX_SL_PCT" not in non_finite_keys and max_sl <= min_sl:
         _err("MAX_SL_PCT", "cross_field_error", f"MAX_SL_PCT ({max_sl}) must be greater than MIN_SL_PCT ({min_sl})")
+
+    vwap_rsi3_long = _val("VWAP_MAX_RSI3_LONG", 75.0)
+    if "VWAP_MAX_RSI3_LONG" not in non_finite_keys and not (20.0 <= vwap_rsi3_long <= 100.0):
+        _err("VWAP_MAX_RSI3_LONG", "out_of_bounds", f"VWAP_MAX_RSI3_LONG must be in [20.0, 100.0], got {vwap_rsi3_long}")
+
+    vwap_rsi3_short = _val("VWAP_MIN_RSI3_SHORT", 25.0)
+    if "VWAP_MIN_RSI3_SHORT" not in non_finite_keys and not (0.0 <= vwap_rsi3_short <= 80.0):
+        _err("VWAP_MIN_RSI3_SHORT", "out_of_bounds", f"VWAP_MIN_RSI3_SHORT must be in [0.0, 80.0], got {vwap_rsi3_short}")
+
+    vwap_max_vol = _val("VWAP_MAX_REALIZED_VOL", 0.45)
+    if "VWAP_MAX_REALIZED_VOL" not in non_finite_keys and not (0.10 <= vwap_max_vol <= 2.0):
+        _err("VWAP_MAX_REALIZED_VOL", "out_of_bounds", f"VWAP_MAX_REALIZED_VOL must be in [0.10, 2.0], got {vwap_max_vol}")
+
+    buf_mins = _val("UNDERLYING_OPEN_BUFFER_MINUTES", 15)
+    if isinstance(buf_mins, bool) or not isinstance(buf_mins, int) or not (0 <= buf_mins <= 60):
+        _err(
+            "UNDERLYING_OPEN_BUFFER_MINUTES",
+            "out_of_bounds",
+            f"UNDERLYING_OPEN_BUFFER_MINUTES must be an integer in [0, 60], got {buf_mins!r}",
+        )
 
     etp_min_sl = _val("ETP_MIN_SL_PCT", 0.025)
     etp_max_sl = _val("ETP_MAX_SL_PCT", 0.080)
@@ -309,6 +339,42 @@ def collect_settings_invariant_errors(source: Any) -> List[Dict[str, str]]:
             "PREFER_5X_LEVERAGE=True requires ENABLE_5X_LEVERAGE=True",
         )
 
+    pb_sma = _val("PULLBACK_TREND_SMA", 150)
+    if isinstance(pb_sma, bool) or not isinstance(pb_sma, int) or pb_sma < 20:
+        _err("PULLBACK_TREND_SMA", "out_of_bounds", f"PULLBACK_TREND_SMA must be an integer >= 20, got {pb_sma!r}")
+
+    pb_rsi2 = _val("PULLBACK_MAX_RSI2", 15.0)
+    if "PULLBACK_MAX_RSI2" not in non_finite_keys and not (0.0 < pb_rsi2 <= 100.0):
+        _err("PULLBACK_MAX_RSI2", "out_of_bounds", f"PULLBACK_MAX_RSI2 must be in (0.0, 100.0], got {pb_rsi2}")
+
+    swing_cat_sl = _val("SWING_CAT_SL_PCT", 0.09)
+    if "SWING_CAT_SL_PCT" not in non_finite_keys and not (0.0 < swing_cat_sl <= 0.50):
+        _err("SWING_CAT_SL_PCT", "out_of_bounds", f"SWING_CAT_SL_PCT must be in (0.0, 0.50], got {swing_cat_sl}")
+
+    pb_spread = _val("PULLBACK_MAX_SPREAD_PCT", 0.006)
+    if "PULLBACK_MAX_SPREAD_PCT" not in non_finite_keys and not (0.0 < pb_spread <= 0.10):
+        _err(
+            "PULLBACK_MAX_SPREAD_PCT",
+            "out_of_bounds",
+            f"PULLBACK_MAX_SPREAD_PCT must be in (0.0, 0.10], got {pb_spread}",
+        )
+
+    max_open_pos = _val("MAX_OPEN_POSITIONS", 4)
+    if isinstance(max_open_pos, bool) or not isinstance(max_open_pos, int) or max_open_pos < 1:
+        _err("MAX_OPEN_POSITIONS", "out_of_bounds", f"MAX_OPEN_POSITIONS must be an integer >= 1, got {max_open_pos!r}")
+
+    min_notional = _val("MIN_ORDER_NOTIONAL", 100.0)
+    if "MIN_ORDER_NOTIONAL" not in non_finite_keys and min_notional < 1.0:
+        _err("MIN_ORDER_NOTIONAL", "out_of_bounds", f"MIN_ORDER_NOTIONAL must be >= 1.0, got {min_notional}")
+
+    blackout_mins = _val("ENTRY_CLOSE_BLACKOUT_MINUTES", 45)
+    if isinstance(blackout_mins, bool) or not isinstance(blackout_mins, int) or not (0 <= blackout_mins <= 180):
+        _err(
+            "ENTRY_CLOSE_BLACKOUT_MINUTES",
+            "out_of_bounds",
+            f"ENTRY_CLOSE_BLACKOUT_MINUTES must be an integer in [0, 180], got {blackout_mins!r}",
+        )
+
     return errors
 
 
@@ -372,13 +438,14 @@ class Settings:
     NIXTLA_API_KEY: str = ""
 
     # Risk parameters
-    MAX_RISK_PER_TRADE: float = 0.015  # 1.5% of equity per trade (increased from 0.5% for fuller sizing)
-    MAX_POSITION_PCT: float = 0.20  # 20% of equity max per position (increased from 5% for meaningful portfolio size)
+    MAX_RISK_PER_TRADE: float = 0.015  # 1.5% of equity per trade
+    MAX_POSITION_PCT: float = 0.20     # 20% of equity max per position (with 4 slots + 20% cash reserve)
     ATR_SL_MULTIPLIER: float = 2.2
     MIN_SL_PCT: float = 0.005  # 0.5% minimum stop distance
     MAX_SL_PCT: float = 0.03   # 3.0% maximum stop distance (strict risk cap)
     ETP_MIN_SL_PCT: float = 0.025  # 2.5% minimum ETP stop-clamp distance
     ETP_MAX_SL_PCT: float = 0.080  # 8.0% maximum ETP stop-clamp distance
+    SWING_CAT_SL_PCT: float = 0.09 # 9.0% wide catastrophe stop cap for 1x daily pullback positions
     TP1_R_MULTIPLE: float = 1.5
     TP2_R_MULTIPLE: float = 2.5
     TP3_R_MULTIPLE: float = 3.5
@@ -395,8 +462,10 @@ class Settings:
     HIGH_VOL_MAX_ATR_SPIKE_RATIO: float = 1.50
     FALLBACK_SCREENER_MIN_ADX: float = 20.0
 
-    # Quantitative Strategy (ML Alpha ONNX default; VWAP Session Trend selectable)
-    ACTIVE_STRATEGY: str = "ml_alpha"
+    # Quantitative Strategy (1x Daily Pullback default; ML Alpha ONNX & VWAP selectable)
+    ACTIVE_STRATEGY: str = "pullback"
+    PULLBACK_TREND_SMA: int = 150
+    PULLBACK_MAX_RSI2: float = 15.0
     STRATEGY_EXCEPTIONAL_ADX: float = 25.0
     MIN_EMA20_SLOPE_PCT: float = 0.0
     ENTRY_EARNINGS_BLACKOUT_DAYS: float = 2.0
@@ -406,11 +475,16 @@ class Settings:
     DIRECTIONAL_MAX_CONVICTION: float = 0.95
     MIN_VWAP_DIST_PCT: float = 0.1
     MAX_VWAP_DIST_PCT: float = 3.5
+    VWAP_MAX_RSI3_LONG: float = 75.0
+    VWAP_MIN_RSI3_SHORT: float = 25.0
+    VWAP_MAX_REALIZED_VOL: float = 0.45
+    VWAP_REQUIRE_DAILY_TREND: bool = True
     MAX_SWING_HOLD_DAYS: int = 10
     MR_MAX_HOLD_DAYS: int = 10  # Backward compatibility alias
 
     # Trailing Stop Loss & Schmitt Hysteresis Ratcheting
     PURE_TSL_MODE: bool = True            # Pure 100% Trailing Stop Loss mode (no partial TP trims, lets winners run fully)
+    SIMPLE_SWING_EXIT_MODE: bool = True   # 1x pullback exits cleanly on Close > SMA(5) without micro-ratchets or 16:20 dump
     TSL_ATR_MULTIPLIER: float = 1.8       # Widened to 1.8 ATR to eliminate premature runner choke
     TSL_HYSTERESIS_ATR_MULT: float = 0.5  # Escape buffer past TP1 before elevating stop to TP1
     TSL_DECAY_DAY1_MULT: float = 2.20     # Day 1 session ATR trail multiplier
@@ -427,17 +501,24 @@ class Settings:
     FLATTEN_ALL_LEVERAGED_AT_SESSION_CLOSE: bool = False  # Set True to force 100% intraday liquidation of all 3x/5x ETPs at 16:20 UTC
     ENFORCE_LONG_BREAKEVEN_OVERNIGHT: bool = True
     MIN_OVERNIGHT_PROFIT_CUSHION_PCT: float = 0.030      # 3.0% minimum profit cushion if long swing overnight is allowed (resists 45 bps friction)
+    ENFORCE_UNDERLYING_SESSION_GATE: bool = True         # Require underlying cash exchange open + auction buffer before leveraged ETP entry
+    UNDERLYING_OPEN_BUFFER_MINUTES: int = 15             # Opening volatility buffer on underlying cash exchange (minutes)
+    ENTRY_CLOSE_BLACKOUT_MINUTES: int = 45               # Block new entries within N minutes of primary exchange close
     EARNINGS_BLACKOUT_HOURS: int = 24
     RATE_LIMIT_INTER_CALL_DELAY: float = 1.25  # seconds between Trading 212 API calls (strictly obeys 1 req/sec quota)
 
     # Advanced Risk & Safety Gates
     ENFORCE_SPREAD_GATE: bool = True
+    ALLOW_OPPOSING_UNDERLYING_POSITIONS: bool = False    # Prevent simultaneous Long + Short ETP positions on the same underlying
     MAX_BID_ASK_SPREAD_PCT: float = 0.0150    # 1.50% max relative spread (adapted for European 3x leveraged ETPs)
+    PULLBACK_MAX_SPREAD_PCT: float = 0.0060   # 0.60% max spread for 1x pullback entries (prevents wide illiquid fills)
     MAX_SPREAD_TO_STOP_RATIO: float = 0.50    # Spread must not exceed 50% of the stop loss distance
     TRADE_LOSS_COOLDOWN_SECONDS: float = 3600.0  # 1 hour cooldown after a stop-out to prevent churn/re-entry whipsaw
     MIN_HOLD_SECONDS: float = 120.0           # 2 minutes minimum hold time to absorb entry bid-ask bounce
     ENFORCE_CORRELATION_LIMITS: bool = True
     MAX_SECTOR_POSITIONS: int = 4             # Max concurrent positions per sector cluster (increased from 2)
+    MAX_OPEN_POSITIONS: int = 4               # Hard cap on concurrent open portfolio positions
+    MIN_ORDER_NOTIONAL: float = 100.0         # Minimum EUR order notional so spread/FX costs don't erode small tickets
     MAX_PORTFOLIO_BETA_HEAT: float = 6.0      # Max aggregate portfolio beta exposure (increased from 3.0 to allow 4-6 concurrent 3x positions)
     ENFORCE_DAILY_CIRCUIT_BREAKER: bool = True
     DAILY_MAX_DRAWDOWN_PCT: float = 0.02      # 2.0% max daily portfolio drawdown
@@ -465,7 +546,8 @@ class Settings:
     DASHBOARD_PORT: int = 8888
 
     # Universe & Mode
-    USE_LEVERAGED_3X: bool = True
+    USE_LEVERAGED_3X: bool = False
+    ENABLE_3X_SINGLE_STOCKS: bool = False
     ENABLE_CRYPTO_3X: bool = True
     ENABLE_COMMODITIES_3X: bool = True
     ENABLE_5X_LEVERAGE: bool = False  # 5x replaced with 3x per user requirements
@@ -535,6 +617,8 @@ class Settings:
             "MAX_SL_PCT",
             "ETP_MIN_SL_PCT",
             "ETP_MAX_SL_PCT",
+            "SWING_CAT_SL_PCT",
+            "PULLBACK_MAX_RSI2",
             "TP1_R_MULTIPLE",
             "TP2_R_MULTIPLE",
             "TP3_R_MULTIPLE",
@@ -550,6 +634,9 @@ class Settings:
             "DIRECTIONAL_MAX_CONVICTION",
             "MIN_VWAP_DIST_PCT",
             "MAX_VWAP_DIST_PCT",
+            "VWAP_MAX_RSI3_LONG",
+            "VWAP_MIN_RSI3_SHORT",
+            "VWAP_MAX_REALIZED_VOL",
             "REGIME_BREAKOUT_ADX_MIN",
             "HIGH_VOL_MAX_REALIZED_VOL",
             "HIGH_VOL_MAX_ATR_SPIKE_RATIO",
@@ -566,9 +653,11 @@ class Settings:
             "MIN_OVERNIGHT_PROFIT_CUSHION_PCT",
             "RATE_LIMIT_INTER_CALL_DELAY",
             "MAX_BID_ASK_SPREAD_PCT",
+            "PULLBACK_MAX_SPREAD_PCT",
             "MAX_SPREAD_TO_STOP_RATIO",
             "TRADE_LOSS_COOLDOWN_SECONDS",
             "MIN_HOLD_SECONDS",
+            "MIN_ORDER_NOTIONAL",
             "MAX_PORTFOLIO_BETA_HEAT",
             "DAILY_MAX_DRAWDOWN_PCT",
         )
@@ -588,11 +677,12 @@ class Settings:
             if cached_cash_p.is_file():
                 try:
                     p_c = json.loads(cached_cash_p.read_text(encoding="utf-8"))
-                    c_tot = float(p_c.get("total") or 0.0)
-                    if c_tot > 0 and math.isfinite(c_tot):
-                        self.DEFAULT_ACCOUNT_EQUITY = c_tot
-                except Exception:
-                    pass
+                    if isinstance(p_c, Mapping):
+                        c_tot = float(p_c.get("total") or 0.0)
+                        if c_tot > 0 and math.isfinite(c_tot):
+                            self.DEFAULT_ACCOUNT_EQUITY = c_tot
+                except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                    logger.debug("Could not read cached_cash equity override: %s", exc)
 
         int_fields = (
             "PARALLEL_INGESTION_WORKERS",
@@ -602,8 +692,12 @@ class Settings:
             "SCREENER_MAX_PER_CATEGORY",
             "MAX_SWING_HOLD_DAYS",
             "MR_MAX_HOLD_DAYS",
+            "PULLBACK_TREND_SMA",
             "EARNINGS_BLACKOUT_HOURS",
+            "UNDERLYING_OPEN_BUFFER_MINUTES",
+            "ENTRY_CLOSE_BLACKOUT_MINUTES",
             "MAX_SECTOR_POSITIONS",
+            "MAX_OPEN_POSITIONS",
             "CANDLE_CACHE_TTL_SECONDS",
             "RECONCILIATION_INTERVAL_SECONDS",
             "DASHBOARD_PORT",
@@ -619,16 +713,21 @@ class Settings:
 
         bool_fields = (
             "ENABLE_SPECULATIVE_ROUTING",
+            "VWAP_REQUIRE_DAILY_TREND",
             "PURE_TSL_MODE",
+            "SIMPLE_SWING_EXIT_MODE",
             "ENFORCE_INVERSE_INTRADAY_ONLY",
             "ENFORCE_LONG_BREAKEVEN_OVERNIGHT",
+            "ENFORCE_UNDERLYING_SESSION_GATE",
             "ENFORCE_SPREAD_GATE",
+            "ALLOW_OPPOSING_UNDERLYING_POSITIONS",
             "ENFORCE_CORRELATION_LIMITS",
             "ENFORCE_DAILY_CIRCUIT_BREAKER",
             "ENABLE_CANDLE_CACHE",
             "ENABLE_DESKTOP_NOTIFICATIONS",
             "ENABLE_EMBEDDED_DASHBOARD",
             "USE_LEVERAGED_3X",
+            "ENABLE_3X_SINGLE_STOCKS",
             "ENABLE_CRYPTO_3X",
             "ENABLE_COMMODITIES_3X",
             "PREFER_5X_LEVERAGE",

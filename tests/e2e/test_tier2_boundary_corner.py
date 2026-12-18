@@ -406,7 +406,8 @@ class TestTier2BoundaryCornerCases(unittest.TestCase):
     def test_f09_b01_conflicting_oversold_in_strong_uptrend(self) -> None:
         """F09.B1: Oversold RSI3 during strong trend routes to momentum, not counter-trend."""
         from trading_system.screener.laya_screener import TechnicalFallbackScreener
-        s = TechnicalFallbackScreener()
+        from trading_system.strategies.directional_trend import DirectionalTrendStrategy
+        s = TechnicalFallbackScreener(strategy=DirectionalTrendStrategy())
         metrics = {
             "close": 110.0,
             "ema20": 105.0,

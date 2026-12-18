@@ -372,7 +372,7 @@ def load_active_signals(
                 status = "ACTIVE"
                 tsl_status = "Initial Stop Active"
 
-            default_strat = str(getattr(settings, "ACTIVE_STRATEGY", "ml_alpha") or "ml_alpha")
+            default_strat = str(getattr(settings, "ACTIVE_STRATEGY", "pullback") or "pullback")
             strategy_type = pos.get("strategy_type") or default_strat
             rsi3 = pos.get("rsi3", None)
             rsi7 = pos.get("rsi7", None)
@@ -969,7 +969,7 @@ def _normalize_dashboard_snapshot(
         sum(1 for s in active_signals if s.get("broker_stop_order_id")),
     )
     bs.setdefault("active_positions_count", len(active_signals))
-    active_strategy = str((snap["config"] or {}).get("ACTIVE_STRATEGY") or getattr(settings, "ACTIVE_STRATEGY", "ml_alpha") or "ml_alpha")
+    active_strategy = str((snap["config"] or {}).get("ACTIVE_STRATEGY") or getattr(settings, "ACTIVE_STRATEGY", "pullback") or "pullback")
     pure_tsl = bool((snap["config"] or {}).get("PURE_TSL_MODE", True))
     bs.setdefault(
         "execution_mode",
@@ -1292,7 +1292,7 @@ def build_dashboard_data(
         funnel_data, audit_obj, audit_desc = _load_funnel_and_audit(data_dir)
         use_live = bool(getattr(settings, "USE_LIVE", False))
         cfg_values = config_bundle["config"]
-        active_strategy = str(cfg_values.get("ACTIVE_STRATEGY") or getattr(settings, "ACTIVE_STRATEGY", "ml_alpha") or "ml_alpha")
+        active_strategy = str(cfg_values.get("ACTIVE_STRATEGY") or getattr(settings, "ACTIVE_STRATEGY", "pullback") or "pullback")
         pure_tsl = bool(cfg_values.get("PURE_TSL_MODE", True))
 
         is_halted = any(bool(s.get("panic_failed")) for s in active_signals)

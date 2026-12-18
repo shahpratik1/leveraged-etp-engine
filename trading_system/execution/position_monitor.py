@@ -318,6 +318,20 @@ class PositionMonitor:
             return bool(self.pure_tsl_mode)
         return bool(getattr(self, "pure_tsl_mode", getattr(settings, "PURE_TSL_MODE", True)))
 
+    def _is_simple_swing_exit_position(
+        self,
+        pos: Optional[TrackedPosition],
+        pos_snap: Optional[Any] = None,
+    ) -> bool:
+        """Return True when pos should use simple 1x pullback exit rules (no micro-ratchets/16:20 dump)."""
+        if pos is None:
+            return False
+        snap = pos_snap if pos_snap is not None else self._resolve_position_snapshot(pos)
+        simple_mode = bool(
+            self._snap_val(snap, "SIMPLE_SWING_EXIT_MODE", getattr(settings, "SIMPLE_SWING_EXIT_MODE", True))
+        )
+        return simple_mode and str(getattr(pos, "strategy_type", "") or "").lower() == "pullback"
+
     @staticmethod
     def _callable_accepts_kwarg(fn: Any, kwarg: str) -> bool:
         """Check whether a callable accepts a given keyword parameter or **kwargs."""
@@ -1360,7 +1374,22 @@ class PositionMonitor:
         tp1_dist_pct = abs(card.take_profit_1 - card.entry_price) / card.entry_price if card.entry_price > 0 else 0.05
         tp2_dist_pct = abs(card.take_profit_2 - card.entry_price) / card.entry_price if card.entry_price > 0 else 0.10
         tp3_dist_pct = abs(card.take_profit_3 - card.entry_price) / card.entry_price if card.entry_price > 0 else 0.15
-        atr_pct = (atr / card.entry_price) if (atr > 0 and card.entry_price > 0) else 0.02
+
+        # Prefer ETP-scale ATR from DecisionCard when available and guard against raw underlying ATR leakage
+        card_atr = getattr(card, "atr", None)
+        raw_atr = float(card_atr) if (card_atr is not None and float(card_atr) > 0) else float(atr or 0.0)
+        if card.entry_price > 0 and raw_atr > 0:
+            raw_atr_pct = raw_atr / card.entry_price
+            if 0.001 <= raw_atr_pct <= 0.25:
+                atr_pct = raw_atr_pct
+            else:
+                atr_pct = max(0.015, min(0.10, (stop_dist_pct / 2.2) if stop_dist_pct > 0 else 0.035))
+                logger.warning(
+                    "Sanitized out-of-scale entry ATR for %s: raw_atr=%.4f vs card_entry=%.4f (%.1f%%); normalized to %.2f%%",
+                    card.trading212_ticker, raw_atr, card.entry_price, raw_atr_pct * 100.0, atr_pct * 100.0,
+                )
+        else:
+            atr_pct = max(0.015, min(0.10, (stop_dist_pct / 2.2) if stop_dist_pct > 0 else 0.02))
 
         if not fill_price or fill_price <= 0:
             # Prevent underlying price scale contamination (e.g. TLT $81.68 vs 5STL €15.11)
@@ -1409,7 +1438,7 @@ class PositionMonitor:
                 tp1 = card.take_profit_1
                 tp2 = card.take_profit_2
                 tp3 = card.take_profit_3
-            calibrated_atr = atr or (card.entry_price * 0.02)
+            calibrated_atr = round(entry_price * atr_pct, 4) if entry_price > 0 else (raw_atr or 0.02)
 
         raw_earnings = earnings_in_days if earnings_in_days is not None else getattr(card, "earnings_in_days", None)
         parsed_earnings: Optional[float] = None
@@ -1434,6 +1463,7 @@ class PositionMonitor:
             tp2=tp2,
             tp3=tp3,
             atr=calibrated_atr,
+            strategy_type=getattr(card, "strategy_type", None) or getattr(settings, "ACTIVE_STRATEGY", "pullback"),
             earnings_in_days=parsed_earnings,
             scale_calibrated=bool(fill_price and fill_price > 0),
             config_epoch_id=resolved_epoch_id,
@@ -1985,6 +2015,7 @@ class PositionMonitor:
         7. Strict ratchet invariant: Stop only moves in favorable direction (never loosens).
         """
         results = []
+        state_changed = False
         now_utc = datetime.now(timezone.utc)
         today_str = now_utc.strftime("%Y-%m-%d")
         is_trading_day = is_exchange_trading_day(now_utc)
@@ -2009,12 +2040,17 @@ class PositionMonitor:
                     logger.warning("Rejecting contaminated peak %.2f for %s (entry %.2f) in rollover stop calculation", peak, ticker, pos.entry_price)
                     pos.highest_price = pos.current_price or pos.entry_price
                     pos.lowest_price = pos.current_price or pos.entry_price
+                    state_changed = True
                     continue
 
                 # 1. Session age accounting: increment session_count on business trading days
                 if is_trading_day and getattr(pos, "last_session_date", "") != today_str:
                     pos.session_count = getattr(pos, "session_count", 1) + 1
                     pos.last_session_date = today_str
+                    state_changed = True
+
+                if self._is_simple_swing_exit_position(pos, pos_snap):
+                    continue
 
                 session_count = getattr(pos, "session_count", 1)
 
@@ -2101,7 +2137,7 @@ class PositionMonitor:
                     self.notifier.notify_tsl(**notif_payload)
                 except Exception as notif_exc:
                     logger.debug("Rollover notification notice: %s", notif_exc)
-        if results:
+        if results or state_changed:
             self._save_state()
         return results
 
@@ -2738,6 +2774,25 @@ class PositionMonitor:
                 blackout_hours = float(self._snap_val(pos_snap, "EARNINGS_BLACKOUT_HOURS", settings.EARNINGS_BLACKOUT_HOURS))
                 enforce_long_be = bool(self._snap_val(pos_snap, "ENFORCE_LONG_BREAKEVEN_OVERNIGHT", settings.ENFORCE_LONG_BREAKEVEN_OVERNIGHT))
 
+                if self._is_simple_swing_exit_position(pos, pos_snap):
+                    if (
+                        pos.earnings_in_days is not None
+                        and isinstance(pos.earnings_in_days, (int, float))
+                        and 0 <= pos.earnings_in_days <= (blackout_hours / 24.0)
+                    ):
+                        positions_to_close.append((pos, "EARNINGS_BLACKOUT_EXIT", current_price))
+                        tickers_to_remove.append(ticker)
+                        continue
+                    max_hold_days = int(
+                        self._snap_val(pos_snap, "MAX_SWING_HOLD_DAYS", getattr(settings, "MAX_SWING_HOLD_DAYS", 10))
+                    )
+                    if getattr(pos, "session_count", 1) >= max_hold_days:
+                        positions_to_close.append((pos, "SWING_MAX_HOLD_EXIT", current_price))
+                        tickers_to_remove.append(ticker)
+                        continue
+                    pos.is_overnight_eligible = True
+                    continue
+
                 if pos.direction.upper() == "SHORT":
                     if enforce_inverse or flatten_all:
                         positions_to_close.append((pos, "INVERSE_INTRADAY_FLATTEN", current_price))
@@ -2974,6 +3029,7 @@ class PositionMonitor:
                 is_short = self.is_true_short_contract(pos)
                 pos_snap = self._resolve_position_snapshot(pos)
                 is_pure_tsl = self._is_pure_tsl_for_position(pos)
+                is_simple_swing = self._is_simple_swing_exit_position(pos, pos_snap)
 
                 if is_short:
                     active_stop = min(pos.stop_loss, pos.trailing_stop_loss) if pos.trailing_stop_loss > 0 else pos.stop_loss
@@ -3020,6 +3076,10 @@ class PositionMonitor:
                 event = self._handle_stop_exit(pos, current_price, is_tsl=is_tsl_exit)
                 events.append(event)
                 tickers_to_remove.append(ticker)
+                continue
+
+            if is_simple_swing:
+                # 1x pullback holds static wide catastrophe stop; exits run cleanly in evaluate_active_trade_signals
                 continue
 
             if is_pure_tsl:
@@ -3289,7 +3349,43 @@ class PositionMonitor:
                 is_short = self.is_true_short_contract(pos)
                 pnl_pct = ((pos.entry_price - cur_px) / pos.entry_price * 100.0) if is_short else ((cur_px - pos.entry_price) / pos.entry_price * 100.0)
                 nixtla_ret = metrics.get("nixtla_expected_return_pct")
+                pos_snap = self._resolve_position_snapshot(pos)
                 is_pure_tsl = self._is_pure_tsl_for_position(pos)
+                is_simple_swing = self._is_simple_swing_exit_position(pos, pos_snap)
+                swing_exit_action: Optional[Tuple[str, str]] = None
+                if is_simple_swing:
+                    raw_sig_px = metrics.get("close")
+                    try:
+                        signal_px = float(raw_sig_px) if raw_sig_px is not None and float(raw_sig_px) > 0 else cur_px
+                    except (TypeError, ValueError):
+                        signal_px = cur_px
+                    now_utc_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                    entry_date = str(getattr(pos, "entry_time", "") or "")[:10]
+                    held_next_session = (getattr(pos, "session_count", 1) >= 2) or (
+                        bool(entry_date) and entry_date < now_utc_date
+                    )
+                    max_hold = int(
+                        self._snap_val(pos_snap, "MAX_SWING_HOLD_DAYS", getattr(settings, "MAX_SWING_HOLD_DAYS", 10))
+                    )
+                    if held_next_session and pos.sma5 is not None and pos.sma5 > 0 and signal_px > pos.sma5:
+                        swing_exit_action = (
+                            "SMA5_PULLBACK_EXIT",
+                            f"Simple Pullback exit: Close ({signal_px:.2f}) recovered above SMA(5) ({pos.sma5:.2f}) after holding >=1 session.",
+                        )
+                    elif getattr(pos, "session_count", 1) >= max_hold:
+                        swing_exit_action = (
+                            "SWING_MAX_HOLD_EXIT",
+                            f"Simple Pullback max-hold exit after {getattr(pos, 'session_count', 1)} >= {max_hold} sessions.",
+                        )
+
+            if is_simple_swing:
+                if swing_exit_action is not None:
+                    reason_code, exit_rationale = swing_exit_action
+                    ev = self._handle_swing_signal_exit(pos, cur_px, reason_code, rationale=exit_rationale)
+                    if ev is not None:
+                        events.append(ev)
+                        tickers_to_remove.append(ticker)
+                continue
 
             if is_pure_tsl:
                 sig_broker_sl: Optional[float] = None
@@ -3633,6 +3729,61 @@ class PositionMonitor:
         )
         return {"event": "TP3", "ticker": pos.ticker, "price": price, "pnl": pnl}
 
+    def _handle_swing_signal_exit(
+        self,
+        pos: TrackedPosition,
+        exec_price: float,
+        reason: str,
+        rationale: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Close 100% of a simple swing position on SMA(5) recovery or max-hold limit."""
+        with self._broker_op_lock:
+            with self._state_lock:
+                if pos.is_closed or (pos.remaining_quantity or 0.0) <= 0:
+                    return None
+                shares_to_sell = pos.remaining_quantity
+
+            self.cancel_all_broker_orders(pos)
+            delay = self._rate_limit_delay
+            if not self.dry_run and delay > 0:
+                time.sleep(delay)
+
+            success = self._execute_sell(pos.ticker, shares_to_sell)
+            if not success:
+                logger.error("Swing exit sell failed for %s (%s); keeping position tracked.", pos.ticker, reason)
+                self.place_broker_stop(pos)
+                return None
+
+            with self._state_lock:
+                pos.is_closed = True
+                pos.remaining_quantity = 0.0
+                pos.last_update_time = datetime.now(timezone.utc).isoformat()
+
+        pnl, pnl_pct = self._calculate_pnl(pos, exec_price, shares_to_sell)
+        self.notifier.notify_sell(
+            ticker=pos.ticker,
+            underlying=pos.underlying,
+            price=exec_price,
+            quantity=shares_to_sell,
+            sl=pos.stop_loss,
+            tp1=pos.tp1,
+            tp2=pos.tp2,
+            tp3=pos.tp3,
+            is_short_entry=False,
+            pnl=pnl,
+            pnl_pct=pnl_pct,
+            rationale=rationale or f"Simple Swing Exit ({reason})",
+        )
+        return {
+            "event": reason,
+            "ticker": pos.ticker,
+            "underlying": pos.underlying,
+            "price": exec_price,
+            "quantity": shares_to_sell,
+            "pnl": pnl,
+            "pnl_pct": pnl_pct,
+        }
+
     def _handle_stop_exit(self, pos: TrackedPosition, price: float, is_tsl: bool) -> Dict[str, Any]:
         """Process Stop Loss or Trailing Stop Loss trigger: Liquidate remaining shares."""
         with self._state_lock:
@@ -3772,6 +3923,25 @@ class PositionMonitor:
                             logger.warning(
                                 "Auto-healed inverted stop loss for spot holding %s: sl=%.4f >= entry=%.4f. Recalibrated SL to %.4f",
                                 pos.ticker, pos.stop_loss, pos.entry_price, levels["stop_loss"],
+                            )
+
+                        # Auto-heal scale-contaminated ATR even when entry/TP prices are valid
+                        if pos.entry_price > 0 and (
+                            pos.atr <= 0.001 * pos.entry_price or pos.atr > 0.25 * pos.entry_price
+                        ):
+                            old_atr = pos.atr
+                            sl_dist_pct = (
+                                abs(pos.entry_price - pos.stop_loss) / pos.entry_price
+                                if pos.stop_loss > 0
+                                else 0.04
+                            )
+                            atr_mult = float(self._snap_val(pos_snap, "ATR_SL_MULTIPLIER", 2.2))
+                            est_pct = max(0.015, min(0.10, sl_dist_pct / max(1.0, atr_mult)))
+                            pos.atr = round(pos.entry_price * est_pct, 4)
+                            state_updated = True
+                            logger.warning(
+                                "Auto-healed scale-contaminated ATR for %s: old_atr=%.4f -> new_atr=%.4f (entry=%.4f)",
+                                pos.ticker, old_atr, pos.atr, pos.entry_price,
                             )
 
                         # Auto-heal underlying scale contamination (e.g. tp1 computed on underlying index)

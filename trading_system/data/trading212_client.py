@@ -1238,6 +1238,7 @@ class Trading212Client:
                     "ask": round(p.current_price * (1.0 + approx_spread / 2.0), 4),
                     "mid": p.current_price,
                     "spread_pct": approx_spread,
+                    "is_synthetic": False,
                 }
         return MarketDataProvider.get_bid_ask_spread(ticker)
 
@@ -1395,8 +1396,13 @@ class Trading212Client:
             close_time_str = "10:00"
             tz_label = "UTC (Mumbai 03:45-10:00)"
 
-        # 5. Paris Euronext - 09:00 to 17:30 CET/CEST (08:00-16:30 UTC winter, 07:00-15:30 UTC summer)
-        elif upper_ticker.endswith(".PA") or upper_ticker in ("^FCHI", "CAC40", "FCHI"):
+        # 5. Paris / Amsterdam Euronext - 09:00 to 17:30 CET/CEST (08:00-16:30 UTC winter, 07:00-15:30 UTC summer)
+        elif (
+            upper_ticker.endswith(".PA")
+            or upper_ticker.endswith(".AS")
+            or upper_ticker.endswith("A_EQ")
+            or upper_ticker in ("^FCHI", "CAC40", "FCHI")
+        ):
             exchange = "EURONEXT"
             open_time_str, close_time_str, tz_label = _resolve_local_window_utc(
                 "Europe/Paris", 9, 0, 17, 30, "Paris"
@@ -1410,7 +1416,12 @@ class Trading212Client:
             )
 
         # 7. German Xetra / Frankfurt - 09:00 to 17:30 CET/CEST (08:00-16:30 UTC winter, 07:00-15:30 UTC summer)
-        elif upper_ticker.endswith("D_EQ") or upper_ticker.endswith("_DE_EQ") or upper_ticker in ("^GDAXI", "DAX"):
+        elif (
+            upper_ticker.endswith("D_EQ")
+            or upper_ticker.endswith("_DE_EQ")
+            or upper_ticker.endswith(".DE")
+            or upper_ticker in ("^GDAXI", "DAX")
+        ):
             exchange = "XETRA"
             open_time_str, close_time_str, tz_label = _resolve_local_window_utc(
                 "Europe/Berlin", 9, 0, 17, 30, "Frankfurt"
@@ -1437,12 +1448,27 @@ class Trading212Client:
         elif upper_ticker.endswith("_US_EQ") or upper_ticker in (
             "QQQ", "SPY", "NVDA", "TSLA", "AAPL", "MSFT", "AMD", "SOXX", "GOOGL",
             "AMZN", "META", "BRK-B", "BOTZ", "EWY", "EWJ", "INDA", "GLD", "SLV",
-            "CPER", "BNO", "USO", "TLT", "ASML",
+            "CPER", "BNO", "USO", "TLT", "ASML", "TSM", "MAGS", "FXI", "MSTR",
+            "SPOT", "PYPL", "MRNA", "XLF", "UNH", "SMH", "IONQ", "RGTI", "IBM",
+            "RKLB", "LUNR", "MU", "WDC", "AVGO", "PLTR", "ARM", "CIBR", "SPCX",
+            "SMCI", "NFLX", "COIN", "ORCL", "INTC", "QCOM", "BA", "UBER", "BABA",
+            "CRM", "DFNS", "ARKK", "MARA", "KLAC", "OKLO", "CRWV", "SMR", "NBIS",
+            "QBTS", "RACE", "NIO", "SQ", "DIS", "ABNB", "BIDU", "XOM", "HOOD",
+            "LLY", "GDX", "URA", "SILV", "BLC", "KWEB", "GS", "JPM", "V", "ADI", "JOBY",
+            "AMAT", "SOFI", "BMNR", "IREN", "STX", "ADBE", "VT", "EWT", "TXN",
+            "UNG", "URNM", "COFF", "WEAT", "IWM", "DIA", "XLE", "XLK", "UVXY",
         ):
             exchange = "US"
             open_time_str, close_time_str, tz_label = _resolve_local_window_utc(
                 "America/New_York", 9, 30, 16, 0, "New York"
             )
+
+        # 9b. Global Commodity / FX Futures (extended London + US overlap)
+        elif upper_ticker.endswith("=F") or upper_ticker.endswith("=X"):
+            exchange = "FUTURES_GLOBAL"
+            open_time_str = "08:00"
+            close_time_str = "21:00"
+            tz_label = "UTC (Global Futures 08:00-21:00)"
 
         # 10. Default to LSE session for European leveraged universe instruments
         else:
@@ -1559,6 +1585,52 @@ class Trading212Client:
         info = Trading212Client.get_market_session_info(ticker, now_utc=current_time)
         return bool(info["is_open"])
 
+    def is_underlying_session_open(
+        self,
+        underlying: str,
+        execution_ticker: str = "",
+        current_time: Optional[datetime] = None,
+        open_buffer_minutes: float = 15.0,
+    ) -> Tuple[bool, str]:
+        """Verify the underlying cash exchange is open and past the opening auction buffer.
+
+        Prevents buying US-underlying 3x/5x ETPs on LSE/Xetra during illiquid European
+        morning hours before the US cash open sets true price discovery.
+        """
+        from datetime import datetime, timezone
+
+        target = (underlying or execution_ticker or "").strip()
+        if not target:
+            return True, "No underlying symbol specified"
+
+        now_utc = current_time or datetime.now(timezone.utc)
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=timezone.utc)
+
+        info = Trading212Client.get_market_session_info(target, now_utc=now_utc)
+        if info.get("exchange") == "CRYPTO":
+            return True, "Crypto underlying open 24/7"
+        if not bool(info.get("is_open")):
+            return (
+                False,
+                f"Underlying {target} ({info['exchange']}) cash session closed "
+                f"({info['open_time_utc']}-{info['close_time_utc']} UTC, now {info['current_time_utc']})",
+            )
+
+        if open_buffer_minutes > 0:
+            open_parts = [int(p) for p in info.get("open_time_utc", "08:00").split(":")]
+            market_open_dt = now_utc.replace(
+                hour=open_parts[0], minute=open_parts[1], second=0, microsecond=0
+            )
+            minutes_since_open = (now_utc - market_open_dt).total_seconds() / 60.0
+            if 0 <= minutes_since_open < float(open_buffer_minutes):
+                return (
+                    False,
+                    f"Underlying {target} ({info['exchange']}) within {int(open_buffer_minutes)}m "
+                    f"opening buffer ({minutes_since_open:.1f}m elapsed)",
+                )
+        return True, f"Underlying {target} ({info['exchange']}) active"
+
     def is_any_market_open(
         self, tickers: Optional[List[str]] = None, current_time: Optional[datetime] = None
     ) -> bool:
@@ -1588,6 +1660,8 @@ class MarketDataProvider:
         "URNM", "KWEB", "XLF", "XLE", "XLV", "XLI", "GLD", "SLV",
         "USO", "BNO", "UNG", "COFF", "WEAT", "HG=F", "SILV", "TLT",
         "BUND", "BTP", "3GIL", "BLC", "BTC-USD", "ETH-USD", "GBPUSD=X",
+        "VUSA.AS", "SXR8.DE", "SXRV.DE", "EUNL.DE", "EXS1.DE", "EUN2.DE",
+        "QDVE.DE", "4GLD.DE", "XDWT.DE", "VWCE.DE", "XNAS.DE",
     }
 
     YAHOO_TRANSLATIONS: Dict[str, str] = {
@@ -1698,12 +1772,16 @@ class MarketDataProvider:
         raw_sym = (symbol or "").strip()
         clean = raw_sym.upper()
         # Normalize Trading 212 execution tickers to Yahoo Finance format
-        if clean.endswith("L_EQ"):
+        if clean == "FB_US_EQ":
+            clean = "META"
+        elif clean.endswith("L_EQ"):
             clean = clean[:-4] + ".L"
         elif clean.endswith("_US_EQ"):
             clean = clean[:-6]
-        elif clean.endswith("D_EQ") or clean.endswith("_DE_EQ"):
-            clean = clean.split("_")[0] + ".DE"
+        elif clean.endswith("_DE_EQ"):
+            clean = clean[:-6] + ".DE"
+        elif clean.endswith("D_EQ"):
+            clean = clean[:-4] + ".DE"
         elif clean.endswith("M_EQ"):
             clean = clean[:-4] + ".MI"
         elif clean.endswith("P_EQ"):
@@ -1723,6 +1801,7 @@ class MarketDataProvider:
             logger.debug("MultiProviderRouter quote check failed for %s: %s", clean, mp_err)
 
         # 2. Try Yahoo Finance chart meta quote
+        regular_price = 0.0
         try:
             url = f"https://query1.finance.yahoo.com/v8/finance/chart/{clean}?range=1d&interval=1m"
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
@@ -1788,12 +1867,14 @@ class MarketDataProvider:
                             "ask": round(mid_px * (1.0 + proxy_pct / 2.0), 4),
                             "mid": mid_px,
                             "spread_pct": proxy_pct,
+                            "is_synthetic": bool(und_spread.get("is_synthetic", False)),
                         }
                     return {
                         "bid": 0.0,
                         "ask": 0.0,
                         "mid": 0.0,
                         "spread_pct": proxy_pct,
+                        "is_synthetic": True,
                     }
         except Exception:
             pass
@@ -1801,7 +1882,7 @@ class MarketDataProvider:
         # 3. Conservative default spread for unverified instruments
         is_milan_or_exotic = clean.endswith(".MI") or raw_sym.endswith("m_EQ") or any(k in raw_sym for k in ("WTI", "BRL", "CFL", "WHL", "NGL"))
         default_spread = 0.025 if is_milan_or_exotic else 0.0025
-        return {"bid": 0.0, "ask": 0.0, "mid": 0.0, "spread_pct": default_spread}
+        return {"bid": 0.0, "ask": 0.0, "mid": 0.0, "spread_pct": default_spread, "is_synthetic": True}
 
     @classmethod
     def get_quote(cls, symbol: str) -> Dict[str, Any]:
@@ -1822,6 +1903,7 @@ class MarketDataProvider:
                 "ask": 0.0,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "close": 0.0,
+                "is_synthetic": True,
             }
 
         # Resolve authoritative quote currency
@@ -1831,6 +1913,7 @@ class MarketDataProvider:
         price = 0.0
         bid = 0.0
         ask = 0.0
+        used_synthetic = False
 
         # 1. Try live spread / Yahoo Finance
         try:
@@ -1839,6 +1922,7 @@ class MarketDataProvider:
                 price = float(spread["mid"])
                 bid = float(spread.get("bid", price))
                 ask = float(spread.get("ask", price))
+                used_synthetic = bool(spread.get("is_synthetic", False))
         except Exception as exc:
             logger.debug("Live quote fetch via get_bid_ask_spread failed for %s: %s", raw_sym, exc)
 
@@ -1856,6 +1940,7 @@ class MarketDataProvider:
                                 last_c = val[-1]
                                 price = float(last_c.get("close", 0.0) if isinstance(last_c, dict) else getattr(last_c, "close", 0.0))
                             if price > 0:
+                                used_synthetic = cls.is_ticker_synthetic(clean)
                                 break
             except Exception:
                 pass
@@ -1868,22 +1953,28 @@ class MarketDataProvider:
                 db_candles = cdb.get_candles(clean, timeframe="1d", limit=5)
                 if db_candles and len(db_candles) > 0:
                     price = float(db_candles[-1].get("close", 0.0))
+                    if price > 0:
+                        used_synthetic = cls.is_ticker_synthetic(clean)
             except Exception:
                 pass
 
-        # 4. Fallback to deterministic synthetic candles
+        # 4. Fallback to deterministic synthetic candles (explicitly flagged so live orders block)
         if price <= 0:
             try:
                 synth = cls._generate_synthetic_candles(raw_sym, range_str="1y", interval="1d")
                 if synth and len(synth) > 0:
                     last_c = synth[-1]
-                    price = float(last_c.get("close", 0.0) if isinstance(last_c, dict) else getattr(last_c, "close", 0.0))
+                    cand_px = float(last_c.get("close", 0.0) if isinstance(last_c, dict) else getattr(last_c, "close", 0.0))
+                    if cand_px > 0:
+                        price = cand_px
+                        used_synthetic = True
             except Exception:
                 pass
 
         if price <= 0:
             # Deterministic base fallback
             price = 100.0
+            used_synthetic = True
 
         if bid <= 0:
             bid = round(price * 0.99875, 4)
@@ -1898,6 +1989,7 @@ class MarketDataProvider:
             "ask": round(ask, 4),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "close": round(price, 4),
+            "is_synthetic": used_synthetic,
         }
 
     @classmethod
@@ -2767,10 +2859,11 @@ class MarketDataProvider:
 
         current_close = float(i_closes[-1]) if intraday_src is not None else float(d_closes[-1])
 
-        # Daily macro indicators (SMA200, Daily EMA20/50, 5d slope, RSI, ATR, Donchian, BB, MACD, Realized Vol)
+        # Daily macro indicators (SMA200, SMA150, Daily EMA20/50, 5d slope, RSI, ATR, Donchian, BB, MACD, Realized Vol)
         n_sma = min(200, len(d_closes))
         sma200 = sum(d_closes[-n_sma:]) / float(n_sma)
         sma200_dist = ((current_close - sma200) / sma200) * 100.0 if sma200 > 0 else 0.0
+        sma150 = (sum(d_closes[-150:]) / 150.0) if len(d_closes) >= 150 else 0.0
         sma5 = sum(d_closes[-min(5, len(d_closes)):]) / float(min(5, len(d_closes)))
 
         daily_ema20_series = MarketDataProvider._calc_ema(d_closes, 20)
@@ -2799,6 +2892,7 @@ class MarketDataProvider:
             rs_val = g_ema / (l_ema + 1e-9)
             return 100.0 - (100.0 / (1.0 + rs_val))
 
+        rsi2 = _calc_ewm_rsi(2)
         rsi3 = _calc_ewm_rsi(3)
         rsi7 = _calc_ewm_rsi(7)
         rsi14 = _calc_ewm_rsi(14)
@@ -2901,11 +2995,13 @@ class MarketDataProvider:
             "close": current_close,
             "sma200": round(sma200, 2),
             "sma200_dist": round(sma200_dist, 2),
+            "sma150": round(sma150, 2),
             "sma5": round(sma5, 2),
             "ema20": round(ema20, 2),
             "ema50": round(ema50, 2),
             "trend": trend,
             "rsi": round(rsi14, 2),
+            "rsi2": round(rsi2, 2),
             "rsi3": round(rsi3, 2),
             "rsi7": round(rsi7, 2),
             "rsi14": round(rsi14, 2),

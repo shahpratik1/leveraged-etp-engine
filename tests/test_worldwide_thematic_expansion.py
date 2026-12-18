@@ -212,13 +212,13 @@ class TestWorldwideThematicExpansion(unittest.TestCase):
         # Test session-gated ingestion filters dormant assets
         with patch.object(Trading212Client, "is_asset_session_active") as mock_active:
             # Simulate only 2 assets active
-            mock_active.side_effect = lambda sym: sym in ("SPY", "QQQ")
+            mock_active.side_effect = lambda sym: sym in ("VUSA.AS", "AAPL")
             with patch("trading_system.orchestrator.MarketDataProvider.get_daily_candles", return_value=[]):
                 with patch("trading_system.orchestrator.MarketDataProvider.get_5m_candles", return_value=[]):
                     with patch("trading_system.orchestrator.MarketDataProvider.compute_indicators", return_value={"close": 100.0}):
                         metrics = orch.ingest_universe_data(filter_active_sessions=True)
                         # Should have ingested only the 2 active assets
-                        self.assertEqual(set(metrics.keys()), {"SPY", "QQQ"})
+                        self.assertEqual(set(metrics.keys()), {"VUSA.AS", "AAPL"})
 
 
     def test_multi_asset_worldwide_curated_expansion(self):

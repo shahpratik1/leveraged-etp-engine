@@ -63,15 +63,16 @@ def _extract_step_run_block(workflow_text: str, step_name_substr: str) -> str:
     raise AssertionError(f"Could not find run block for step matching {step_name_substr!r}")
 
 
-class TestDefaultMLAlphaStrategy(unittest.TestCase):
-    def test_runtime_config_and_schema_default_to_ml_alpha(self):
+class TestDefaultPullbackStrategy(unittest.TestCase):
+    def test_runtime_config_and_schema_default_to_pullback(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ACTIVE_STRATEGY", None)
-            self.assertEqual(Settings().ACTIVE_STRATEGY, "ml_alpha")
-        self.assertEqual(ConfigSnapshot().ACTIVE_STRATEGY, "ml_alpha")
+            self.assertEqual(Settings().ACTIVE_STRATEGY, "pullback")
+        self.assertEqual(ConfigSnapshot().ACTIVE_STRATEGY, "pullback")
 
         schema = SCHEMA_BY_KEY["ACTIVE_STRATEGY"]
-        self.assertEqual(schema.default, "ml_alpha")
+        self.assertEqual(schema.default, "pullback")
+        self.assertIn("pullback", schema.allowed_values)
         self.assertIn("ml_alpha", schema.allowed_values)
         self.assertIn("vwap", schema.allowed_values)
 
@@ -81,46 +82,46 @@ class TestDefaultMLAlphaStrategy(unittest.TestCase):
                 env_file=os.path.join(tmpdir, ".env.nonexistent"),
                 ignore_process_env=True,
             )
-            self.assertEqual(bus.active_snapshot().ACTIVE_STRATEGY, "ml_alpha")
+            self.assertEqual(bus.active_snapshot().ACTIVE_STRATEGY, "pullback")
 
-    def test_screener_risk_and_agent_defaults_use_ml_alpha(self):
-        self.assertEqual(ScreenerResult(ticker="QQQ").strategy_type, "ml_alpha")
+    def test_screener_risk_and_agent_defaults_use_pullback(self):
+        self.assertEqual(ScreenerResult(ticker="QQQ").strategy_type, "pullback")
         self.assertEqual(
             ImprovementAudit(
                 timestamp="2026-12-07T00:00:00Z",
                 consecutive_zero_cycles=0,
                 health_status="HEALTHY",
             ).active_strategy,
-            "ml_alpha",
+            "pullback",
         )
 
-        with patch("trading_system.config.settings.ACTIVE_STRATEGY", "ml_alpha"):
+        with patch("trading_system.config.settings.ACTIVE_STRATEGY", "pullback"):
             screener = LayaScreener()
             fallback = TechnicalFallbackScreener()
-            self.assertEqual(screener.strategy.name, "ml_alpha")
-            self.assertEqual(fallback.strategy.name, "ml_alpha")
+            self.assertEqual(screener.strategy.name, "pullback")
+            self.assertEqual(fallback.strategy.name, "pullback")
 
             rm = RiskManager()
             with patch(
                 "trading_system.data.trading212_client.MarketDataProvider.get_quote",
-                return_value={"price": 25.0, "currency": "EUR"},
+                return_value={"price": 95.0, "currency": "EUR", "is_synthetic": False},
             ):
                 card = rm.generate_decision_card(
-                    ticker="QQQ",
-                    trading212_ticker="QQQ3l_EQ",
+                    ticker="VUSA.AS",
+                    trading212_ticker="VUSAa_EQ",
                     direction="LONG",
-                    metrics={"close": 450.0, "atr": 9.0, "adx": 24.0, "realized_vol": 0.2},
+                    metrics={"close": 95.0, "atr": 1.2, "adx": 18.0, "realized_vol": 0.16},
                     account_equity=10000.0,
                 )
-            self.assertEqual(card.strategy_type, "ml_alpha")
+            self.assertEqual(card.strategy_type, "pullback")
+            self.assertEqual(card.leverage, 1)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             agent = StrategyImprovementAgent(audit_history_path=Path(tmpdir) / "audits.jsonl")
-            self.assertEqual(StrategyRegistry.get("ml_alpha").name, "ml_alpha")
-            # Ensure verify_parameter_adaptation resolves ml_alpha instead of falling back to directional_trend
+            self.assertEqual(StrategyRegistry.get("pullback").name, "pullback")
             candles = []
             price = 100.0
-            for i in range(60):
+            for i in range(170):
                 candles.append({
                     "date": f"2026-01-{(i % 28) + 1:02d}",
                     "open": price,
@@ -131,26 +132,26 @@ class TestDefaultMLAlphaStrategy(unittest.TestCase):
                 })
                 price += 0.4
             sim = agent.verify_parameter_adaptation(
-                symbol="QQQ",
+                symbol="AAPL",
                 candidate_candles=candles,
                 config_snapshot=ConfigSnapshot(),
             )
-            self.assertEqual(sim["strategy"], "ml_alpha")
+            self.assertEqual(sim["strategy"], "pullback")
 
 
 class TestMarketRunnerWorkflowFixes(unittest.TestCase):
-    def test_workflows_configure_ml_alpha_and_concurrency(self):
+    def test_workflows_configure_pullback_and_concurrency(self):
         mr_text = MARKET_RUNNER_YML.read_text(encoding="utf-8")
         sd_text = STRATEGY_DIAG_YML.read_text(encoding="utf-8")
 
-        self.assertIn("default: 'ml_alpha'", mr_text)
-        self.assertIn("inputs.strategy || 'ml_alpha'", mr_text)
+        self.assertIn("default: 'pullback'", mr_text)
+        self.assertIn("inputs.strategy || 'pullback'", mr_text)
         pub_text = (REPO_ROOT / "scripts" / "publish_gh_pages.py").read_text(encoding="utf-8")
-        self.assertIn('os.environ.get("STRATEGY_CHOICE", "ml_alpha")', pub_text)
+        self.assertIn('os.environ.get("STRATEGY_CHOICE", "pullback")', pub_text)
         self.assertIn("cancel-in-progress: false", mr_text)
 
-        self.assertIn("default: 'ml_alpha'", sd_text)
-        self.assertIn("- 'ml_alpha'", sd_text)
+        self.assertIn("default: 'pullback'", sd_text)
+        self.assertIn("- 'pullback'", sd_text)
 
         if importlib.util.find_spec("yaml") is not None:
             import yaml
@@ -159,11 +160,12 @@ class TestMarketRunnerWorkflowFixes(unittest.TestCase):
             self.assertEqual(mr_doc["concurrency"]["cancel-in-progress"], False)
             self.assertEqual(
                 mr_doc[True]["workflow_dispatch"]["inputs"]["strategy"]["default"],
-                "ml_alpha",
+                "pullback",
             )
             sd_doc = yaml.safe_load(sd_text)
             strat_input = sd_doc[True]["workflow_dispatch"]["inputs"]["strategy_filter"]
-            self.assertEqual(strat_input["default"], "ml_alpha")
+            self.assertEqual(strat_input["default"], "pullback")
+            self.assertIn("pullback", strat_input["options"])
             self.assertIn("ml_alpha", strat_input["options"])
 
     def test_dynamic_session_duration_caps_morning_before_afternoon_cron(self):
@@ -408,19 +410,19 @@ class TestPublishGitHubPages(unittest.TestCase):
             wt_list = subprocess.check_output(["git", "-C", str(work), "worktree", "list"], text=True)
             self.assertEqual(len([line for line in wt_list.splitlines() if line.strip()]), 1)
 
-    def test_static_snapshot_uses_ml_alpha_default_without_legacy_labels(self):
+    def test_static_snapshot_uses_pullback_default_without_legacy_labels(self):
         from trading_system.config import settings
         from trading_system.dashboard.server import (
             _normalize_dashboard_snapshot,
             build_static_snapshot_data,
         )
 
-        with patch.object(settings, "ACTIVE_STRATEGY", "ml_alpha"):
+        with patch.object(settings, "ACTIVE_STRATEGY", "pullback"):
             normalized = _normalize_dashboard_snapshot({"active_signals": [], "config": {}})
             snap = build_static_snapshot_data(normalized)
         exec_mode = str((snap.get("broker_status") or {}).get("execution_mode") or "")
         self.assertNotIn("S3 Dual-Core", exec_mode)
-        self.assertIn("ml_alpha", exec_mode)
+        self.assertIn("pullback", exec_mode)
         self.assertTrue(snap.get("static_host"))
         self.assertFalse(snap.get("controller_attached"))
 
@@ -451,7 +453,9 @@ class TestPublishGitHubPages(unittest.TestCase):
         ]
         for folder in ("docs", "scripts"):
             check_paths.extend(
-                p for p in (REPO_ROOT / folder).rglob("*") if p.is_file()
+                p
+                for p in (REPO_ROOT / folder).rglob("*")
+                if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
             )
         for path in check_paths:
             txt = path.read_text(encoding="utf-8", errors="ignore")

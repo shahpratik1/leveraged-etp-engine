@@ -176,19 +176,19 @@ def _diversify_by_category(
 
 
 def _resolve_registered_strategy(strategy_name: Optional[str] = None) -> tuple[str, BaseStrategy]:
-    """Instantiate the configured strategy, falling back to ml_alpha on lookup error."""
+    """Instantiate the configured strategy, falling back to pullback on lookup error."""
     from trading_system.strategies.registry import StrategyRegistry
 
-    active_name = strategy_name or getattr(settings, "ACTIVE_STRATEGY", "ml_alpha")
+    active_name = strategy_name or getattr(settings, "ACTIVE_STRATEGY", "pullback")
     try:
         return active_name, StrategyRegistry.get(active_name)
     except Exception as exc:
         logger.warning(
-            "Failed to initialize strategy '%s' (%s), falling back to ml_alpha",
+            "Failed to initialize strategy '%s' (%s), falling back to pullback",
             active_name,
             exc,
         )
-        return active_name, StrategyRegistry.get("ml_alpha")
+        return active_name, StrategyRegistry.get("pullback")
 
 
 def _resolve_epoch_strategy(
@@ -275,7 +275,7 @@ class ScreenerResult:
     setup_confidence: float = 0.85
     catalyst_risk: float = 0.0
     overall_confidence: float = 0.85
-    strategy_type: str = "ml_alpha"
+    strategy_type: str = "pullback"
     metrics: Dict[str, Any] = field(default_factory=dict)
     state_document: str = ""
     market_regime: str = "TRENDING_BREAKOUT"
@@ -806,9 +806,15 @@ class LayaScreener:
         if result.bias not in ("bullish", "bearish"):
             passed_all = False
 
-        # Volatility decay protection for 3x leverage
+        active_strat_name = str(params.get("active_strategy") or self._init_strategy_name or "pullback").lower()
+        result_strat_name = str(getattr(result, "strategy_type", "") or "").lower()
+        is_pullback = result_strat_name == "pullback" or (
+            active_strat_name == "pullback" and result_strat_name in ("", "pullback")
+        )
+
+        # Volatility decay protection for 3x leverage (bypassed for 1x daily pullback dips)
         adx: float = _safe_float(result.metrics.get("adx"), 0.0) or 0.0
-        if adx < min_adx:
+        if not is_pullback and adx < min_adx:
             _append_unique_rejection(
                 rejections,
                 {
@@ -886,7 +892,7 @@ class TechnicalFallbackScreener:
         )
         if strategy is not None:
             self.strategy = strategy
-            self._init_strategy_name = getattr(strategy, "name", "ml_alpha")
+            self._init_strategy_name = getattr(strategy, "name", "pullback")
         else:
             self._init_strategy_name, self.strategy = _resolve_registered_strategy()
 
@@ -896,7 +902,7 @@ class TechnicalFallbackScreener:
             self._explicit_strategy,
             self.strategy,
             self._init_strategy_name,
-            str(params.get("active_strategy") or self._init_strategy_name or "ml_alpha"),
+            str(params.get("active_strategy") or self._init_strategy_name or "pullback"),
         )
 
     def _resolve_params(
@@ -946,13 +952,16 @@ class TechnicalFallbackScreener:
 
         params = self._resolve_params(config_snapshot)
         epoch_id: Optional[str] = params["config_epoch_id"]
+        strategy_obj = self._active_strategy(params)
+        strat_name = str(getattr(strategy_obj, "name", params.get("active_strategy", "")) or "").lower()
+        is_pullback = strat_name == "pullback"
         regime = LayaScreener.classify_regime(m, config_snapshot=config_snapshot)
         rsi_fallback = _safe_float(m.get("rsi"), 50.0) or 50.0
         rsi: float = _safe_float(m.get("rsi14"), rsi_fallback) or rsi_fallback
         adx: float = _safe_float(m.get("adx"), 0.0) or 0.0
         close: float = close_val
 
-        if regime == "HIGH_VOL_ERRATIC":
+        if not is_pullback and regime == "HIGH_VOL_ERRATIC":
             return ScreenerResult(
                 ticker=ticker,
                 bias="neutral",
@@ -981,12 +990,12 @@ class TechnicalFallbackScreener:
                 config_epoch_id=epoch_id,
             )
 
-        if adx < params["min_adx"]:
+        if not is_pullback and adx < params["min_adx"]:
             return None
 
         try:
             sig = _call_strategy_evaluate(
-                self._active_strategy(params), ticker, m, config_snapshot=config_snapshot
+                strategy_obj, ticker, m, config_snapshot=config_snapshot
             )
             if not sig.is_actionable or sig.direction == "NEUTRAL":
                 return None
@@ -1050,7 +1059,11 @@ class TechnicalFallbackScreener:
 
         for ticker, m in universe_metrics.items():
             candidate = self.evaluate_candidate(ticker, m, config_snapshot=config_snapshot)
-            if candidate is not None and candidate.market_regime != "HIGH_VOL_ERRATIC" and candidate.bias != "neutral":
+            if (
+                candidate is not None
+                and candidate.bias != "neutral"
+                and (str(candidate.strategy_type).lower() == "pullback" or candidate.market_regime != "HIGH_VOL_ERRATIC")
+            ):
                 results.append(candidate)
 
         # Sort: best setup first, then highest confidence
@@ -1303,11 +1316,12 @@ def simulate_screener_gate_impact(
     from trading_system.strategies.registry import StrategyRegistry
 
     sanitized_universe = extract_compact_indicators(compact_universe_indicators)
-    active_strat = str(read_config_value(snapshot, "ACTIVE_STRATEGY", "ml_alpha"))
+    active_strat = str(read_config_value(snapshot, "ACTIVE_STRATEGY", "pullback"))
     try:
         strategy = StrategyRegistry.get(active_strat)
     except Exception:
-        strategy = StrategyRegistry.get("ml_alpha")
+        strategy = StrategyRegistry.get("pullback")
+    is_pullback = str(getattr(strategy, "name", active_strat) or "").lower() == "pullback"
     epoch_id = read_config_value(snapshot, "config_epoch_id", None)
 
     min_setup_score = str(read_config_value(snapshot, "SCREENER_MIN_SETUP_SCORE", "favorable")).lower()
@@ -1341,7 +1355,7 @@ def simulate_screener_gate_impact(
             else ("bearish" if signal.direction == "SHORT" else "neutral")
         )
 
-        if regime == "HIGH_VOL_ERRATIC":
+        if not is_pullback and regime == "HIGH_VOL_ERRATIC":
             _append_unique_rejection(
                 rejections,
                 {
@@ -1351,7 +1365,7 @@ def simulate_screener_gate_impact(
                 },
             )
         if signal.is_actionable:
-            if adx_val < min_adx:
+            if not is_pullback and adx_val < min_adx:
                 _append_unique_rejection(
                     rejections,
                     {

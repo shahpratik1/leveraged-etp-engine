@@ -8,9 +8,10 @@ on:
       strategy:
         description: 'Active Strategy to execute'
         required: false
-        default: 'ml_alpha'
+        default: 'pullback'
         type: choice
         options:
+          - pullback
           - ml_alpha
           - vwap
       use_live:
@@ -162,7 +163,7 @@ jobs:
             echo "⏱️ Custom manual session duration: ${DURATION}m"
           fi
 
-          STRATEGY_CHOICE="${{ inputs.strategy || 'ml_alpha' }}"
+          STRATEGY_CHOICE="${{ inputs.strategy || 'pullback' }}"
           USE_LIVE_CHOICE="${{ inputs.use_live || 'false' }}"
           export STRATEGY_CHOICE
           export USE_LIVE="$USE_LIVE_CHOICE"
@@ -205,8 +206,8 @@ jobs:
 
           python3 -m trading_system.orchestrator \
             --strategy "$STRATEGY_CHOICE" \
-            --interval 5 \
-            --monitor-interval 10 \
+            --interval 15 \
+            --monitor-interval 60 \
             --dashboard-port 8080 \
             --dashboard-host 127.0.0.1 \
             --duration-minutes "$DURATION"
@@ -233,16 +234,18 @@ jobs:
             DASH_HTML_BACKUP="$STATE_BACKUP_DIR/signals_dashboard.html"
           fi
 
-          STATE_FILES="active_trades.json trades.jsonl notifications.jsonl"
+          STATE_FILES="active_trades.json trades.jsonl notifications.jsonl data/daily_cb_state.json"
           HAS_STATE=0
           for f in $STATE_FILES; do
             if [ -f "$f" ]; then
               if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
                 if ! git diff --quiet -- "$f"; then
+                  mkdir -p "$STATE_BACKUP_DIR/$(dirname "$f")"
                   cp "$f" "$STATE_BACKUP_DIR/$f"
                   HAS_STATE=1
                 fi
               elif [ -s "$f" ]; then
+                mkdir -p "$STATE_BACKUP_DIR/$(dirname "$f")"
                 cp "$f" "$STATE_BACKUP_DIR/$f"
                 HAS_STATE=1
               fi
@@ -259,6 +262,7 @@ jobs:
                 && git reset --hard FETCH_HEAD; then
                 for f in $STATE_FILES; do
                   if [ -f "$STATE_BACKUP_DIR/$f" ]; then
+                    mkdir -p "$(dirname "$f")"
                     cp "$STATE_BACKUP_DIR/$f" "$f"
                     git add -f "$f"
                   fi

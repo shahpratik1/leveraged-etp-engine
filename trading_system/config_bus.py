@@ -281,8 +281,10 @@ def _parse_env_string(spec: ConfigParamSchema, raw: str) -> Tuple[bool, Any]:
 class ConfigSnapshot:
     """Immutable point-in-time configuration snapshot returned by ConfigBus."""
 
-    # --- strategy (11) ---
-    ACTIVE_STRATEGY: str = "ml_alpha"
+    # --- strategy (19) ---
+    ACTIVE_STRATEGY: str = "pullback"
+    PULLBACK_TREND_SMA: int = 150
+    PULLBACK_MAX_RSI2: float = 15.0
     MIN_ADX_TREND: float = 18.0
     STRATEGY_EXCEPTIONAL_ADX: float = 25.0
     MIN_EMA20_SLOPE_PCT: float = 0.0
@@ -293,6 +295,10 @@ class ConfigSnapshot:
     DIRECTIONAL_MAX_CONVICTION: float = 0.95
     MIN_VWAP_DIST_PCT: float = 0.1
     MAX_VWAP_DIST_PCT: float = 3.5
+    VWAP_MAX_RSI3_LONG: float = 75.0
+    VWAP_MIN_RSI3_SHORT: float = 25.0
+    VWAP_MAX_REALIZED_VOL: float = 0.45
+    VWAP_REQUIRE_DAILY_TREND: bool = True
     MAX_SWING_HOLD_DAYS: int = 10
     MR_MAX_HOLD_DAYS: int = 10
 
@@ -306,7 +312,7 @@ class ConfigSnapshot:
     HIGH_VOL_MAX_ATR_SPIKE_RATIO: float = 1.50
     FALLBACK_SCREENER_MIN_ADX: float = 20.0
 
-    # --- risk (19) ---
+    # --- risk (24) ---
     DEFAULT_ACCOUNT_EQUITY: float = 10000.0
     MAX_RISK_PER_TRADE: float = 0.015
     MAX_POSITION_PCT: float = 0.20
@@ -316,19 +322,25 @@ class ConfigSnapshot:
     MAX_SL_PCT: float = 0.03
     ETP_MIN_SL_PCT: float = 0.025
     ETP_MAX_SL_PCT: float = 0.080
+    SWING_CAT_SL_PCT: float = 0.09
     ENFORCE_SPREAD_GATE: bool = True
     MAX_BID_ASK_SPREAD_PCT: float = 0.015
+    PULLBACK_MAX_SPREAD_PCT: float = 0.006
     MAX_SPREAD_TO_STOP_RATIO: float = 0.50
     TRADE_LOSS_COOLDOWN_SECONDS: float = 3600.0
     MIN_HOLD_SECONDS: float = 120.0
     ENFORCE_CORRELATION_LIMITS: bool = True
     MAX_SECTOR_POSITIONS: int = 4
+    MAX_OPEN_POSITIONS: int = 4
+    MIN_ORDER_NOTIONAL: float = 100.0
     MAX_PORTFOLIO_BETA_HEAT: float = 6.0
     ENFORCE_DAILY_CIRCUIT_BREAKER: bool = True
     DAILY_MAX_DRAWDOWN_PCT: float = 0.02
+    ALLOW_OPPOSING_UNDERLYING_POSITIONS: bool = False
 
-    # --- exit_tsl (13) ---
+    # --- exit_tsl (14) ---
     PURE_TSL_MODE: bool = True
+    SIMPLE_SWING_EXIT_MODE: bool = True
     TSL_ATR_MULTIPLIER: float = 1.8
     TSL_HYSTERESIS_ATR_MULT: float = 0.5
     TSL_DECAY_DAY1_MULT: float = 2.20
@@ -342,7 +354,7 @@ class ConfigSnapshot:
     TP2_TRIM_PCT: float = 0.25
     TP3_TRIM_PCT: float = 0.25
 
-    # --- session (7) ---
+    # --- session (10) ---
     SESSION_CLOSE_CUTOFF_UTC: str = "16:20"
     ENFORCE_INVERSE_INTRADAY_ONLY: bool = True
     FLATTEN_ALL_LEVERAGED_AT_SESSION_CLOSE: bool = False
@@ -350,9 +362,13 @@ class ConfigSnapshot:
     MIN_OVERNIGHT_PROFIT_CUSHION_PCT: float = 0.030
     EARNINGS_BLACKOUT_HOURS: int = 24
     RATE_LIMIT_INTER_CALL_DELAY: float = 1.25
+    ENFORCE_UNDERLYING_SESSION_GATE: bool = True
+    UNDERLYING_OPEN_BUFFER_MINUTES: int = 15
+    ENTRY_CLOSE_BLACKOUT_MINUTES: int = 45
 
-    # --- leverage (6) ---
-    USE_LEVERAGED_3X: bool = True
+    # --- leverage (7) ---
+    USE_LEVERAGED_3X: bool = False
+    ENABLE_3X_SINGLE_STOCKS: bool = False
     ENABLE_CRYPTO_3X: bool = True
     ENABLE_COMMODITIES_3X: bool = True
     ENABLE_5X_LEVERAGE: bool = False
