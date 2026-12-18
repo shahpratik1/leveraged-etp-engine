@@ -159,6 +159,8 @@ class TestWorkbenchAssetsStatic(unittest.TestCase):
         for m in markers:
             self.assertIn(m, self.js_text, f"Missing Mission Control marker {m!r} in workbench.js")
 
+        self.assertIn('"pullback"', self.js_text, "Missing 'pullback' strategy option in workbench.js")
+        self.assertIn("1x Daily Uptrend Pullback", self.js_text, "Missing '1x Daily Uptrend Pullback' label in workbench.js")
         self.assertIn('"ml_alpha"', self.js_text, "Missing 'ml_alpha' strategy option in workbench.js")
         self.assertIn("ML Alpha Engine", self.js_text, "Missing 'ML Alpha Engine' label in workbench.js")
         self.assertIn('"vwap"', self.js_text, "Missing 'vwap' strategy option in workbench.js")
@@ -1271,7 +1273,7 @@ async function runAll() {
     const stratSelect = env.doc.getElementById("quick-strat-select");
     assert.ok(stratSelect, "Quick strategy select exists");
     assert.ok(!(stratSelect.children || []).some((o) => o.value === "supertrend"), "Invalid supertrend option must be removed");
-    assert.strictEqual((stratSelect.children || []).length, 2, "Only ml_alpha and vwap options exist");
+    assert.strictEqual((stratSelect.children || []).length, 3, "Only pullback, ml_alpha, and vwap options exist");
     assert.ok(env.doc.getElementById("quick-risk-conservative").textContent.includes("0.75%"));
     assert.ok(env.doc.getElementById("quick-risk-balanced").textContent.includes("1.5%"));
     assert.ok(env.doc.getElementById("quick-risk-aggressive").textContent.includes("2.0%"));

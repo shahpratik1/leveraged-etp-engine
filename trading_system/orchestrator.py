@@ -1977,7 +1977,7 @@ class Orchestrator:
         metrics = candidate.metrics
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         direction = "LONG" if candidate.bias == "bullish" else "SHORT"
-        strategy_type = getattr(candidate, "strategy_type", getattr(snap, "ACTIVE_STRATEGY", "ml_alpha"))
+        strategy_type = getattr(candidate, "strategy_type", getattr(snap, "ACTIVE_STRATEGY", "pullback"))
         if getattr(candidate, "strategy_signal", None) is not None:
             metrics["strategy_signal"] = candidate.strategy_signal
         if not getattr(candidate, "config_epoch_id", None):
@@ -2619,7 +2619,7 @@ class Orchestrator:
             "metrics": metrics,
             "debate_outcome": debate_stub,
             "account_equity": account_equity,
-            "strategy_type": getattr(cand, "strategy_type", getattr(target_snap, "ACTIVE_STRATEGY", "ml_alpha")),
+            "strategy_type": getattr(cand, "strategy_type", getattr(target_snap, "ACTIVE_STRATEGY", "pullback")),
             "leverage": int(getattr(card, "leverage", 3) or 3),
         }
         if self._supports_kwarg(gen_fn, "config_snapshot"):
@@ -2958,8 +2958,16 @@ class Orchestrator:
             return []
 
         # Step 3: Strategy Screen (Screening under cycle_snapshot)
-        active_strat = getattr(cycle_snapshot, "ACTIVE_STRATEGY", "ml_alpha")
-        strat_desc = "ML Alpha ONNX rules" if active_strat == "ml_alpha" else ("VWAP session trend rules" if active_strat == "vwap" else f"{active_strat} momentum rules")
+        active_strat = getattr(cycle_snapshot, "ACTIVE_STRATEGY", "pullback")
+        strat_desc = (
+            "1x daily uptrend pullback rules"
+            if active_strat == "pullback"
+            else (
+                "ML Alpha ONNX rules"
+                if active_strat == "ml_alpha"
+                else ("VWAP session trend rules" if active_strat == "vwap" else f"{active_strat} momentum rules")
+            )
+        )
         self._broadcast_pipeline_progress(
             3, "Strategy Screen", f"Screening universe indicators against {strat_desc}.",
             cycle_id=self._current_cycle_id

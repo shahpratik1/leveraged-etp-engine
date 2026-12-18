@@ -890,7 +890,7 @@
         const coreGrid = el("div", { className: "wb-quick-ctrl-grid" });
 
         // 1. Active Strategy
-        const stratVal = staged.ACTIVE_STRATEGY !== undefined ? staged.ACTIVE_STRATEGY : (currentValues.ACTIVE_STRATEGY || "ml_alpha");
+        const stratVal = staged.ACTIVE_STRATEGY !== undefined ? staged.ACTIVE_STRATEGY : (currentValues.ACTIVE_STRATEGY || "pullback");
         const stratSelect = el(
           "select",
           {
@@ -898,6 +898,7 @@
             className: "wb-select wb-mono",
             onChange: (e) => stageParameterValue("ACTIVE_STRATEGY", e.target.value),
           },
+          el("option", { value: "pullback", selected: stratVal === "pullback", text: "1x Daily Uptrend Pullback (RSI2 <= 15)" }),
           el("option", { value: "ml_alpha", selected: stratVal === "ml_alpha", text: "ML Alpha Engine (Multi-Factor ONNX)" }),
           el("option", { value: "vwap", selected: stratVal === "vwap", text: "VWAP Session Trend Engine (Intraday Breakout)" })
         );
@@ -4009,7 +4010,7 @@
     }
     clearNode(card);
 
-    const activeStrat = getEffectiveConfigValue("ACTIVE_STRATEGY") || "ml_alpha";
+    const activeStrat = getEffectiveConfigValue("ACTIVE_STRATEGY") || "pullback";
     const currentRisk = Number(getEffectiveConfigValue("MAX_RISK_PER_TRADE") || 0.015);
     const currentSlMult = Number(getEffectiveConfigValue("ATR_SL_MULTIPLIER") || 2.2);
     const currentCutoff = String(getEffectiveConfigValue("SESSION_CLOSE_CUTOFF_UTC") || "16:20").trim();
@@ -4058,6 +4059,7 @@
           renderQuickControls(container, readOnly);
         },
       },
+      el("option", { value: "pullback", selected: activeStrat === "pullback", text: "1x Daily Uptrend Pullback (RSI2 <= 15)" }),
       el("option", { value: "ml_alpha", selected: activeStrat === "ml_alpha", text: "ML Alpha Engine (Multi-Factor ONNX)" }),
       el("option", { value: "vwap", selected: activeStrat === "vwap", text: "VWAP Session Trend (Breakout & Volume)" })
     );
