@@ -6,7 +6,7 @@
 
 High-expectancy quantitative strategy overhaul and systemic architectural fix for the Trading 212 algorithmic engine: Prioritize adding a high-profit Multi-Regime Trading Strategy Ensemble (ADX regime classification combining 3-RSI Mean Reversion for chop with EMA/Donchian Trend Breakouts for rallies) with rigorous historical backtesting, followed by patching core architecture discrepancies (live ETP pricing scale, GBX/EUR currency normalization, and broker-anchored equity curve).
 
-Working directory: /Users/pratikshah/Documents/antigravity/modest-bose
+Working directory: <repo-root>
 Integrity mode: demo
 
 ## Requirements

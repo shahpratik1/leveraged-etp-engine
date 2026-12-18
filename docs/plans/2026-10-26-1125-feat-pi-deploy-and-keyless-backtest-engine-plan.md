@@ -12,10 +12,10 @@ author: Antigravity
 ## Goal Capsule
 
 - **Objective:**
-  1. Solve remote Raspberry Pi runner deployment failures by implementing network auto-discovery (`trading212-pi.local` / dynamic DHCP IP fallback between `192.168.68.50`, `192.168.68.61`, etc.), deploy the latest quantitative updates to the live Pi runner, and verify operational service health at `http://192.168.68.50:8080`.
+  1. Solve remote Raspberry Pi runner deployment failures by implementing network auto-discovery (`<pi-host>.local` / dynamic DHCP IP fallback between `<pi-host-ip>`, `<old-pi-ip>`, etc.), deploy the latest quantitative updates to the live Pi runner, and verify operational service health at `http://<pi-host-ip>:8080`.
   2. Expand `trading_system/backtest/engine.py` into an automated historical backtesting engine that simulates multi-factor keyless signals—integrating rolling Nixtla 5-day Holt-Winters price forecasting, Finnhub fundamental valuation filters, and Olostep news/sentiment scoring—evaluating win rate, profit factor, and Sharpe ratio improvements over standard technical baselines.
 - **Means:**
-  - Enhance `scripts/deploy_to_pi.sh` with automatic target probe (`trading212-pi.local` -> cached IPs) and auto-deploy master.
+  - Enhance `scripts/deploy_to_pi.sh` with automatic target probe (`<pi-host>.local` -> cached IPs) and auto-deploy master.
   - Implement rolling quantitative time-series forecasting and sentiment/fundamental filtering in `BacktestEngine`.
   - Add CLI and test suites to benchmark multi-factor keyless strategies on historical ETP underlyings (QQQ, SPY, NVDA).
 - **Authority Hierarchy:**
@@ -29,11 +29,11 @@ author: Antigravity
 ## Product Contract
 
 ### Problem Frame
-1. **Dynamic IP Deployment Fragility**: The Raspberry Pi runner's IP address shifted from `192.168.68.61` to `192.168.68.50` due to DHCP renewal, causing `./scripts/deploy_to_pi.sh` to fail with port 22 connection timeouts. Deployment scripts must auto-resolve `trading212-pi.local` and fall back gracefully across known subnet IPs.
+1. **Dynamic IP Deployment Fragility**: The Raspberry Pi runner's IP address shifted from `<old-pi-ip>` to `<pi-host-ip>` due to DHCP renewal, causing `./scripts/deploy_to_pi.sh` to fail with port 22 connection timeouts. Deployment scripts must auto-resolve `<pi-host>.local` and fall back gracefully across known subnet IPs.
 2. **Backtesting Blindspot for New Keyless Signals**: While the live engine now ingests Finnhub fundamentals, Olostep sentiment, and Nixtla 5-day forecasts, `BacktestEngine` only simulates simple 3-RSI and 20-day breakouts. Quantitative traders need empirical proof that adding Nixtla 5-day forecast confirmation and sentiment filters improves risk-adjusted returns (Sharpe ratio and win rate) across historical regimes.
 
 ### Requirements
-- R1. `scripts/deploy_to_pi.sh` must automatically discover the active Raspberry Pi host by checking `trading212-pi.local`, `192.168.68.50`, and `192.168.68.61`, successfully syncing code, updating dependencies, and restarting `trading-bot.service`.
+- R1. `scripts/deploy_to_pi.sh` must automatically discover the active Raspberry Pi host by checking `<pi-host>.local`, `<pi-host-ip>`, and `<old-pi-ip>`, successfully syncing code, updating dependencies, and restarting `trading-bot.service`.
 - R2. `BacktestEngine` in `trading_system/backtest/engine.py` must support a `multi_factor` strategy mode that computes:
   - Rolling 5-day Holt-Winters exponential smoothing price forecasts (Nixtla quantitative model).
   - Sentiment & catalyst proxy filters derived from candle price action and historical momentum regimes.
@@ -46,7 +46,7 @@ author: Antigravity
 - R5. Strict zero-mock compliance: all mathematical forecasting models must run on actual candle sequences.
 
 ### Acceptance Examples
-- AE1. When running `./scripts/deploy_to_pi.sh` without arguments, it probes `trading212-pi.local` and `192.168.68.50`, connects to the active address, rsyncs master, restarts `trading-bot.service`, and outputs `active`.
+- AE1. When running `./scripts/deploy_to_pi.sh` without arguments, it probes `<pi-host>.local` and `<pi-host-ip>`, connects to the active address, rsyncs master, restarts `trading-bot.service`, and outputs `active`.
 - AE2. When running `BacktestEngine.run(symbol="QQQ", candles=candles, strategy_filter="multi_factor")`, trades are filtered by Nixtla 5-day forecast alignment, achieving higher win rate or lower max drawdown compared to raw 3-RSI.
 - AE3. When running unit tests in `tests/test_backtest_engine.py`, both baseline and multi-factor strategy runs complete deterministically with full performance metric outputs (Sharpe, profit factor, win rate).
 
@@ -62,7 +62,7 @@ author: Antigravity
 ## Planning Contract
 
 ### Key Technical Decisions
-- KTD1. Host Probing Hierarchy in Deploy Script: (session-settled: user-directed — chosen over hardcoded IP: probe `trading212-pi.local` first via mDNS, then fallback to common DHCP leases `192.168.68.50` and `192.168.68.61` using quick 2-second netcat/ssh timeouts).
+- KTD1. Host Probing Hierarchy in Deploy Script: (session-settled: user-directed — chosen over hardcoded IP: probe `<pi-host>.local` first via mDNS, then fallback to common DHCP leases `<pi-host-ip>` and `<old-pi-ip>` using quick 2-second netcat/ssh timeouts).
 - KTD2. Rolling Holt's Linear Exponential Smoothing for Historical Nixtla Simulation: (session-settled: user-directed — chosen over lookahead bias: for every candle index `i`, compute the 5-day forecast strictly from `candles[:i+1]`, mirroring real-time Nixtla keyless prediction without future data contamination).
 - KTD3. Confirmation Filter Architecture: (session-settled: user-directed — chosen over standalone forecast trading: use Nixtla forecast and sentiment as a directional conviction confirmation layer on top of established 3-RSI mean-reversion, pruning false-positive counter-trend dips).
 
@@ -72,9 +72,9 @@ author: Antigravity
 flowchart TD
     subgraph DeployPipeline ["Raspberry Pi Auto-Deploy"]
         D_START["deploy_to_pi.sh"] --> D_PROBE{"Probe Target"}
-        D_PROBE -->|"1. trading212-pi.local"| D_SYNC["rsync to Pi"]
-        D_PROBE -->|"2. 192.168.68.50"| D_SYNC
-        D_PROBE -->|"3. 192.168.68.61"| D_SYNC
+        D_PROBE -->|"1. <pi-host>.local"| D_SYNC["rsync to Pi"]
+        D_PROBE -->|"2. <pi-host-ip>"| D_SYNC
+        D_PROBE -->|"3. <old-pi-ip>"| D_SYNC
         D_SYNC --> D_RESTART["Restart trading-bot.service"]
         D_RESTART --> D_VERIFY["Verify active status & HTTP 8080"]
     end
@@ -94,12 +94,12 @@ flowchart TD
 ## Implementation Units
 
 ### U1. Deployment Script Host Auto-Discovery
-- **Intent:** Update `scripts/deploy_to_pi.sh` to automatically detect the reachable Pi host among `trading212-pi.local`, `192.168.68.50`, and `192.168.68.61`.
+- **Intent:** Update `scripts/deploy_to_pi.sh` to automatically detect the reachable Pi host among `<pi-host>.local`, `<pi-host-ip>`, and `<old-pi-ip>`.
 - **Files:**
   - `scripts/deploy_to_pi.sh`
 - **Dependencies:** None
 - **Test Scenarios:**
-  - Auto-discovery selects `192.168.68.50` when `trading212-pi.local` or `.50` responds.
+  - Auto-discovery selects `<pi-host-ip>` when `<pi-host>.local` or `.50` responds.
   - Manual destination argument override (`./scripts/deploy_to_pi.sh user@host`) is preserved.
 
 ### U2. Rolling Nixtla 5-Day Forecast & Multi-Factor Indicators in Backtester
@@ -121,7 +121,7 @@ flowchart TD
   - Verification of metrics calculation (Sharpe ratio, profit factor, max drawdown).
 
 ### U4. Remote Raspberry Pi Deployment & Live Health Verification
-- **Intent:** Execute deployment to the live Raspberry Pi runner (`192.168.68.50`), update remote repository files, verify systemd service status, and confirm HTTP 8080 health.
+- **Intent:** Execute deployment to the live Raspberry Pi runner (`<pi-host-ip>`), update remote repository files, verify systemd service status, and confirm HTTP 8080 health.
 - **Files:**
   - Remote deployment via `./scripts/deploy_to_pi.sh`
 - **Dependencies:** U1

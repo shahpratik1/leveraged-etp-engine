@@ -6,7 +6,7 @@ module: deployment-and-backtest
 problem_type: connectivity_and_simulation_enhancement
 component: scripts/deploy_to_pi.sh and trading_system/backtest/engine.py
 symptoms:
-  - "ssh: connect to host 192.168.68.61 port 22: Operation timed out during ./scripts/deploy_to_pi.sh deployment"
+  - "ssh: connect to host <old-pi-ip> port 22: Operation timed out during ./scripts/deploy_to_pi.sh deployment"
   - "Raspberry Pi runner inaccessible after home router DHCP IP lease reassignment"
   - "Backtesting engine lacked rolling multi-factor forecast integration for keyless Nixtla/Finnhub/Olostep signals"
 root_cause: dhcp_ip_lease_drift_and_backtest_indicator_gap
@@ -25,7 +25,7 @@ tags:
 
 ## Problem Context
 1. **Dynamic DHCP Lease Drift on Micro-Runner**:
-   The remote trading execution runner runs on a physical Raspberry Pi (`trading-bot.service`). Local residential routers occasionally reassign IP leases (e.g., migrating from `192.168.68.61` to `192.168.68.50`). Hardcoded IP addresses in `scripts/deploy_to_pi.sh` resulted in SSH connection timeouts and prevented code synchronization.
+   The remote trading execution runner runs on a physical Raspberry Pi (`trading-bot.service`). Local residential routers occasionally reassign IP leases (e.g., migrating from `<old-pi-ip>` to `<pi-host-ip>`). Hardcoded IP addresses in `scripts/deploy_to_pi.sh` resulted in SSH connection timeouts and prevented code synchronization.
 2. **Backtesting Keyless Multi-Factor Signals**:
    While live execution agents utilize keyless rolling signals (Nixtla 5-day Holt-Winters exponential smoothing forecasts and Olostep/Finnhub sentiment proxies), the historical backtest engine (`trading_system/backtest/engine.py`) was restricted to Connors 3-RSI and pure price breakouts. Quantitative verification of multi-factor confirmation and forecast-reversal profit-taking required deterministic rolling historical simulation with zero lookahead bias.
 
@@ -34,7 +34,7 @@ tags:
 ### 1. Dynamic SSH Host Discovery (`scripts/deploy_to_pi.sh`)
 When no explicit target is supplied, `deploy_to_pi.sh` dynamically probes candidates:
 ```bash
-CANDIDATES=("shahpratik11@trading212-pi.local" "shahpratik11@192.168.68.50" "shahpratik11@192.168.68.61" "trading212-pi")
+CANDIDATES=("<pi-user>@<pi-host>.local" "<pi-user>@<pi-host-ip>" "<pi-user>@<old-pi-ip>" "<pi-host>")
 for cand in "${CANDIDATES[@]}"; do
     if ssh -o ConnectTimeout=2 -o StrictHostKeyChecking=no "$cand" "true" 2>/dev/null; then
         FOUND="$cand"
@@ -59,4 +59,4 @@ In 3x leveraged positions, impending market reversals destroy unrealized gains. 
 ## Verification
 - Unit test suite: `tests/test_backtest_engine.py` (8 passing tests).
 - Comparison report CLI: `./venv/bin/python3 -m trading_system.backtest.engine --dry-run --compare`.
-- Live deployment: `./scripts/deploy_to_pi.sh` executed to `shahpratik11@192.168.68.50`, service verified active and dashboard returning HTTP 200.
+- Live deployment: `./scripts/deploy_to_pi.sh` executed to `<pi-user>@<pi-host-ip>`, service verified active and dashboard returning HTTP 200.

@@ -424,6 +424,45 @@ class TestPublishGitHubPages(unittest.TestCase):
         self.assertTrue(snap.get("static_host"))
         self.assertFalse(snap.get("controller_attached"))
 
+    def test_public_repo_files_contain_no_internal_identifiers(self):
+        import re
+
+        forbidden_tokens = (
+            "modest-" + "bose",
+            "modest-" + "base",
+            "shahpratik" + "11",
+            "pratik" + "shah",
+            "11shah" + "pratik",
+            "192.168.178." + "54",
+            "192.168.68." + "50",
+            "192.168.68." + "61",
+        )
+        pat = re.compile("|".join(re.escape(t) for t in forbidden_tokens), re.IGNORECASE)
+        check_paths = [
+            REPO_ROOT / "README.md",
+            REPO_ROOT / "PROJECT.md",
+            REPO_ROOT / "CONCEPTS.md",
+            REPO_ROOT / "ORIGINAL_REQUEST.md",
+            REPO_ROOT / "TEST_INFRA.md",
+            REPO_ROOT / "TEST_READY.md",
+            REPO_ROOT / ".github" / "workflows" / "market_runner.yml",
+            REPO_ROOT / "trading_system" / "strategies" / "__init__.py",
+            REPO_ROOT / "scratch" / "raw-candidates.md",
+        ]
+        for folder in ("docs", "scripts"):
+            check_paths.extend(
+                p for p in (REPO_ROOT / folder).rglob("*") if p.is_file()
+            )
+        for path in check_paths:
+            txt = path.read_text(encoding="utf-8", errors="ignore")
+            cleaned = txt.replace("shahpratik1/leveraged-etp-engine", "").replace(
+                "shahpratik1.github.io/leveraged-etp-engine", ""
+            )
+            self.assertIsNone(
+                pat.search(cleaned),
+                f"Internal identifier matched in {path.relative_to(REPO_ROOT)}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

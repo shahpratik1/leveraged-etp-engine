@@ -516,7 +516,7 @@ class TestHTTPSecurityValidators(unittest.TestCase):
         ):
             raw_msg = (
                 "Traceback (most recent call last):\n"
-                '  File "/Users/pi/modest-bose/trading_system/dashboard/server.py", line 42, in do_POST\n'
+                '  File "/Users/pi/leveraged-etp-engine/trading_system/dashboard/server.py", line 42, in do_POST\n'
                 "ValueError: Authorization: Bearer header_tok_12345 failed with "
                 "raw_env_secret_token_alpha and sk-proj-testsecretkey123456 reading "
                 "/home/pi/bot/data/.dashboard_token or data/.dashboard_token "

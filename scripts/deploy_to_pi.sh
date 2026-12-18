@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 set -e
 
+PI_USER="${PI_USER:-pi}"
+PI_HOST="${PI_HOST:-trading212-pi.local}"
+REMOTE_DIR="${PI_REMOTE_DIR:-/home/${PI_USER}/leveraged-etp-engine}"
+
 # Auto-discover reachable Raspberry Pi host if none provided
 if [ -n "$1" ]; then
     PI_DEST="$1"
 else
     echo "🔍 Probing for active Raspberry Pi host on local network..."
-    CANDIDATES=("shahpratik11@trading212-pi.local" "trading212-pi" "shahpratik11@192.168.178.54" "shahpratik11@192.168.68.50" "shahpratik11@192.168.68.61")
+    if [ -n "${PI_HOSTS:-}" ]; then
+        read -r -a CANDIDATES <<< "$PI_HOSTS"
+    else
+        CANDIDATES=("${PI_USER}@${PI_HOST}" "trading212-pi.local" "trading212-pi")
+    fi
     FOUND=""
     for cand in "${CANDIDATES[@]}"; do
         if ssh -o ConnectTimeout=2 -o StrictHostKeyChecking=no "$cand" "true" 2>/dev/null; then
@@ -17,26 +25,26 @@ else
     done
     if [ -z "$FOUND" ]; then
         echo "❌ Error: Could not connect to any Raspberry Pi host (${CANDIDATES[*]})."
-        echo "Please specify host manually: ./scripts/deploy_to_pi.sh user@<IP>"
+        echo "Please specify host manually: ./scripts/deploy_to_pi.sh user@<HOST_OR_IP>"
+        echo "Or export PI_HOSTS=\"user@host1 user@host2\""
         exit 1
     fi
     PI_DEST="$FOUND"
 fi
-REMOTE_DIR="/home/shahpratik11/modest-bose"
 
 echo "========================================================"
 echo "🚀 Deploying to Raspberry Pi ($PI_DEST)..."
 echo "========================================================"
 
 # 1. Create remote directory if missing
-ssh "$PI_DEST" "mkdir -p $REMOTE_DIR"
+ssh "$PI_DEST" "mkdir -p '$REMOTE_DIR'"
 
 # 2. Sync .env credentials and risk settings to Pi
 echo "Syncing .env configuration to Pi..."
 scp .env "$PI_DEST:$REMOTE_DIR/.env"
 
 # 3. Sync active_trades.json only if remote does not exist
-if ssh "$PI_DEST" "[ ! -f $REMOTE_DIR/active_trades.json ]"; then
+if ssh "$PI_DEST" "[ ! -f '$REMOTE_DIR/active_trades.json' ]"; then
   echo "Seeding initial active_trades.json to Pi..."
   scp active_trades.json "$PI_DEST:$REMOTE_DIR/active_trades.json"
 else
@@ -69,19 +77,24 @@ rsync -avz --delete \
   ./ "$PI_DEST:$REMOTE_DIR/"
 
 # 5. Make scripts executable on Pi
-ssh "$PI_DEST" "chmod +x $REMOTE_DIR/scripts/*.sh"
+ssh "$PI_DEST" "chmod +x '$REMOTE_DIR'/scripts/*.sh"
 
 # 6. Run setup or restart service
-ssh "$PI_DEST" << 'EOF'
+ssh "$PI_DEST" "bash -s" -- "$REMOTE_DIR" "$PI_USER" << 'EOF'
   set -e
-  cd /home/shahpratik11/modest-bose
+  REMOTE_DIR="$1"
+  SERVICE_USER="${2:-$(id -un)}"
+  cd "$REMOTE_DIR"
   if [ ! -d "venv" ] || [ ! -f "/etc/systemd/system/trading-bot.service" ]; then
-      ./scripts/setup_pi.sh
+      PI_USER="$SERVICE_USER" APP_DIR="$REMOTE_DIR" ./scripts/setup_pi.sh
   else
       echo "Updating Python dependencies..."
       ./venv/bin/pip install -r trading_system/requirements.txt
       echo "Updating systemd service configuration..."
-      sudo cp scripts/trading-bot.service /etc/systemd/system/trading-bot.service
+      sed \
+        -e "s|^User=.*|User=${SERVICE_USER}|" \
+        -e "s|/home/pi/leveraged-etp-engine|${REMOTE_DIR}|g" \
+        scripts/trading-bot.service | sudo tee /etc/systemd/system/trading-bot.service >/dev/null
       sudo systemctl daemon-reload
       echo "Restarting trading-bot service..."
       sudo systemctl restart trading-bot
@@ -95,8 +108,6 @@ EOF
 echo "========================================================"
 echo "🎉 Deployment Successful!"
 DASH_HOST=$(echo "$PI_DEST" | sed 's/.*@//')
-echo "Direct IP URL:               http://${DASH_HOST}:8080"
-echo "Hostname URL:                http://trading212-pi:8080"
-echo "Fritz!Box Router URL:        http://trading212-pi.fritz.box:8080"
-echo "mDNS Bonjour URL:            http://trading212-pi.local:8080"
+echo "Direct Host URL:             http://${DASH_HOST}:8080"
+echo "mDNS Local URL:              http://${PI_HOST}:8080"
 echo "========================================================"

@@ -141,6 +141,6 @@ if should_ratchet:
 
 ## Related
 
-- [t212-stale-stop-healing-and-universe-cross-validation.md](file:///Users/pratikshah/Documents/antigravity/modest-bose/docs/solutions/logic-errors/t212-stale-stop-healing-and-universe-cross-validation.md) — Broker order distance bounds and HTTP 400 rejection handling.
-- [schmitt-hysteresis-tsl-bid-ask-bounce.md](file:///Users/pratikshah/Documents/antigravity/modest-bose/docs/solutions/logic-errors/schmitt-hysteresis-tsl-bid-ask-bounce.md) — Predecessor milestone TSL mechanics on European 3x leveraged ETPs.
-- [multi-tier-leverage-allocation-and-backtest-adaptation.md](file:///Users/pratikshah/Documents/antigravity/modest-bose/docs/solutions/architecture/multi-tier-leverage-allocation-and-backtest-adaptation.md) — 3x vs 5x leverage allocation to mitigate compounding volatility drag.
+- [t212-stale-stop-healing-and-universe-cross-validation.md](../../../docs/solutions/logic-errors/t212-stale-stop-healing-and-universe-cross-validation.md) — Broker order distance bounds and HTTP 400 rejection handling.
+- [schmitt-hysteresis-tsl-bid-ask-bounce.md](../../../docs/solutions/logic-errors/schmitt-hysteresis-tsl-bid-ask-bounce.md) — Predecessor milestone TSL mechanics on European 3x leveraged ETPs.
+- [multi-tier-leverage-allocation-and-backtest-adaptation.md](../../../docs/solutions/architecture/multi-tier-leverage-allocation-and-backtest-adaptation.md) — 3x vs 5x leverage allocation to mitigate compounding volatility drag.

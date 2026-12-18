@@ -23,7 +23,7 @@ tags:
 # Panic SLA vs `_broker_op_lock` Contention and Re-Epoch Halt Preemption
 
 ## Problem
-Three competing safety invariants govern `PositionMonitor` in [`position_monitor.py`](file:///Users/pratikshah/Documents/antigravity/modest-bose/trading_system/execution/position_monitor.py):
+Three competing safety invariants govern `PositionMonitor` in [`position_monitor.py`](../../../trading_system/execution/position_monitor.py):
 
 1. **Emergency panic responsiveness**: `panic_flatten_all` must flip `is_halted = True` immediately and liquidate positions without blocking on slow background `monitor_tick` broker HTTP calls.
 2. **Orphan-stop prevention**: A background `place_broker_stop` call that began before panic must not leave a freshly created stop order resting on Trading 212 after `panic_flatten_all` halts the system.
@@ -35,7 +35,7 @@ Wrapping `place_broker_stop` wholesale in `with self._broker_op_lock:` violates 
 `re_epoch_position`, `re_epoch_all_positions`, `reconcile_with_broker`, and `panic_flatten_all` serialize structural broker mutations via `_broker_op_lock`, whereas high-frequency `monitor_tick` stop placements must remain non-blocking with respect to `_broker_op_lock` while still fencing against concurrent halts via `_state_lock`.
 
 ## Solution
-In [`trading_system/execution/position_monitor.py`](file:///Users/pratikshah/Documents/antigravity/modest-bose/trading_system/execution/position_monitor.py):
+In [`trading_system/execution/position_monitor.py`](../../../trading_system/execution/position_monitor.py):
 
 1. Keep `place_broker_stop` **outside** `_broker_op_lock` so `monitor_tick` never blocks `panic_flatten_all`.
 2. Add `_allow_while_halted: bool = False` to `place_broker_stop`:
@@ -44,4 +44,4 @@ In [`trading_system/execution/position_monitor.py`](file:///Users/pratikshah/Doc
 3. Ensure `reconcile_with_broker` also re-checks `if self.is_system_halted(): return summary` inside `_state_lock` immediately before committing an adopted broker position.
 
 ## Prevention
-- Never acquire `_broker_op_lock` inside `place_broker_stop` or any `monitor_tick` hot path; verify both [`tests/test_position_monitor_epochs.py`](file:///Users/pratikshah/Documents/antigravity/modest-bose/tests/test_position_monitor_epochs.py) and [`tests/test_review_regressions.py`](file:///Users/pratikshah/Documents/antigravity/modest-bose/tests/test_review_regressions.py) (`test_concurrent_panic_save_state_and_monitor_tick_thread_safety`, `test_re_epoch_all_preempted_by_panic_halt`, and `test_heal_stale_stop_skips_rejected_price_and_respects_halt_and_panic_latency`) after any change to `PositionMonitor` locking.
+- Never acquire `_broker_op_lock` inside `place_broker_stop` or any `monitor_tick` hot path; verify both [`tests/test_position_monitor_epochs.py`](../../../tests/test_position_monitor_epochs.py) and [`tests/test_review_regressions.py`](../../../tests/test_review_regressions.py) (`test_concurrent_panic_save_state_and_monitor_tick_thread_safety`, `test_re_epoch_all_preempted_by_panic_halt`, and `test_heal_stale_stop_skips_rejected_price_and_respects_halt_and_panic_latency`) after any change to `PositionMonitor` locking.

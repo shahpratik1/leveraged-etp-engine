@@ -75,7 +75,7 @@ Across the current trading engine, key strategy, screener, risk, and exit parame
 
 ### Actors
 
-- A1. **Operator** — Human trader accessing the Raspberry Pi dashboard over LAN (`http://trading212-pi:8080` or localhost) to monitor positions, inspect skipped gates, stage parameter diffs, load built-in profiles, add custom parameters, or trigger panic flatten/resume.
+- A1. **Operator** — Human trader accessing the Raspberry Pi dashboard over LAN (`http://<pi-host>:8080` or localhost) to monitor positions, inspect skipped gates, stage parameter diffs, load built-in profiles, add custom parameters, or trigger panic flatten/resume.
 - A2. **Orchestrator Engine** — Single authoritative Python process running the 10s priority position-monitor loop, background universe scan pool (`_scan_executor`), `ConfigBus`, and read-model snapshot broadcaster.
 - A3. **Trading 212 Broker** — External spot ETP broker enforcing `_global_rate_lock` endpoint pacing, single GTC stop order per held instrument, negative stop quantities, and strictly below-market stop prices.
 

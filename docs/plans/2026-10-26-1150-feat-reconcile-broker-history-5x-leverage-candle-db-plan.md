@@ -47,5 +47,5 @@
 1. Run local tests: `tests/test_candle_db.py`, `tests/test_5x_leveraged_universe.py`, `tests/test_dashboard.py`.
 2. Run full test suite: `./venv/bin/python3 -m unittest discover tests`.
 3. Deploy to Raspberry Pi: `./scripts/deploy_to_pi.sh`.
-4. Verify Pi runner service status and dashboard at `http://192.168.68.50:8080`.
+4. Verify Pi runner service status and dashboard at `http://<pi-host-ip>:8080`.
 5. Verify live "Recent Trade & Alert History" displays actual broker executions.

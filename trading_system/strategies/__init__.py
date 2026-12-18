@@ -1,4 +1,4 @@
-"""Quantitative trading strategies package for modest-bose."""
+"""Quantitative trading strategies package for leveraged-etp-engine."""
 
 from trading_system.strategies.base import BaseStrategy, StrategySignal
 from trading_system.strategies.directional_trend import DirectionalTrendStrategy

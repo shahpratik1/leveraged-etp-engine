@@ -304,7 +304,7 @@
     </div>
     <h1>Institutional 3x Leveraged Trading Engine: Architecture & Alpha Ideation</h1>
     <p class="subtitle">
-      A systematic discovery and adversarial evaluation of high-impact improvements for the <code>modest-bose</code> quantitative engine, spanning valuation bridge mechanics, Avionic Flight Envelope protection, and transatlantic liquidity capture.
+      A systematic discovery and adversarial evaluation of high-impact improvements for the <code>leveraged-etp-engine</code> quantitative engine, spanning valuation bridge mechanics, Avionic Flight Envelope protection, and transatlantic liquidity capture.
     </p>
     <div class="header-metadata">
       <div class="meta-item">
@@ -331,7 +331,7 @@
       Grounding Context <span class="count-pill">Validated Repo & Domain Signal</span>
     </h2>
     <div class="grounding-box">
-      <h3>Codebase Reality (modest-bose)</h3>
+      <h3>Codebase Reality (leveraged-etp-engine)</h3>
       <ul>
         <li><strong>Architecture & Execution:</strong> Orchestrator deploys parallel 12-worker ingestion feeding <code>LayaScreener</code> (ModernBERT NLI & ADX gate) and <code>DebateEngine</code> (speculative fast reflex vs deep LLM deliberation). Orders transmit to Trading 212 REST API for spot BUY of 3x Long and Short (inverse) ETPs.</li>
         <li><strong>Critical Coordinate Fracture:</strong> Position sizing, ATR stop distances, and profit targets are calculated using underlying index prices ($500 QQQ, 8,200 FTSE), but orders transmit on European ETP tickers (£15 QQQ3, £8 3UKL). This causes 95% capital under-allocation and instant false stop-outs on tick 1 of <code>PositionMonitor</code>.</li>
@@ -341,7 +341,8 @@
     <div class="grounding-box">
       <h3>External Quantitative Theorems & Market Microstructure</h3>
       <ul>
-        <li><strong>Mathematical Volatility Drag (Avellaneda & Zhang, 2010):</strong> Proved continuous return tracks \(L_t/L_0 pprox (S_t/S_0)^eta \exp\left(rac{eta - eta^2}{2} V_tight)\). For \(eta = 3\), the quadratic drag coefficient is \(-3.0 \cdot V_t\). Passive holding through sideways chop guarantees exponential capital decay.</li>
+        <li><strong>Mathematical Volatility Drag (Avellaneda & Zhang, 2010):</strong> Proved continuous return tracks \(L_t/L_0 pprox (S_t/S_0)^eta \exp\left(rac{eta - eta^2}{2} V_t
+ight)\). For \(eta = 3\), the quadratic drag coefficient is \(-3.0 \cdot V_t\). Passive holding through sideways chop guarantees exponential capital decay.</li>
         <li><strong>Market-on-Close Rebalancing Flow (Cheng & Madhavan, 2009):</strong> Mandatory mechanical rebalancing by 3x ETP issuers at 16:00 UTC creates massive, predictable market-on-close liquidity shocks and intraday momentum continuation.</li>
         <li><strong>Computation vs. Narration Principle (FinRobot / TradingAgents):</strong> Quantitative triggers, ATR, and sizing must be computed deterministically in microseconds; LLMs should be reserved strictly for qualitative risk disqualification.</li>
       </ul>
@@ -758,7 +759,7 @@
   </section>
 
   <footer class="composition-signal">
-    Composed 2026-10-15 by ce-ideate from repo-grounded quantitative analysis of <code>modest-bose</code>
+    Composed 2026-10-15 by ce-ideate from repo-grounded quantitative analysis of <code>leveraged-etp-engine</code>
   </footer>
 
 </body>

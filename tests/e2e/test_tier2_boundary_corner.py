@@ -888,13 +888,14 @@ class TestTier2BoundaryCornerCases(unittest.TestCase):
     # ══════════════════════════════════════════════════════════════════════════
 
     def test_f18_b01_deploy_script_contains_candidate_ips(self) -> None:
-        """F18.B1: deploy_to_pi.sh lists candidate IPs including 192.168.178.54."""
+        """F18.B1: deploy_to_pi.sh supports configurable candidate host probing."""
         script_path = os.path.join(
             os.path.dirname(__file__), "..", "..", "scripts", "deploy_to_pi.sh"
         )
         with open(script_path, "r", encoding="utf-8") as f:
             content = f.read()
-        self.assertIn("192.168.178.54", content)
+        self.assertIn("CANDIDATES", content)
+        self.assertIn("PI_HOSTS", content)
 
     def test_f18_b02_deploy_script_sets_connect_timeout(self) -> None:
         """F18.B2: deploy_to_pi.sh sets SSH connect timeout to avoid hanging."""

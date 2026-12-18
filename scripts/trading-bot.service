@@ -5,10 +5,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=shahpratik11
-WorkingDirectory=/home/shahpratik11/modest-bose
-EnvironmentFile=/home/shahpratik11/modest-bose/.env
-ExecStart=/home/shahpratik11/modest-bose/venv/bin/python3 -m trading_system.orchestrator --interval 5 --monitor-interval 10 --dashboard-port 8080 --dashboard-host ::
+User=pi
+WorkingDirectory=/home/pi/leveraged-etp-engine
+EnvironmentFile=/home/pi/leveraged-etp-engine/.env
+ExecStart=/home/pi/leveraged-etp-engine/venv/bin/python3 -m trading_system.orchestrator --interval 5 --monitor-interval 10 --dashboard-port 8080 --dashboard-host ::
 Restart=always
 RestartSec=10
 KillMode=process
@@ -16,8 +16,8 @@ TimeoutStopSec=30
 LimitNOFILE=65536
 
 # Logging
-StandardOutput=append:/home/shahpratik11/modest-bose/trading_bot.log
-StandardError=append:/home/shahpratik11/modest-bose/trading_bot.err
+StandardOutput=append:/home/pi/leveraged-etp-engine/trading_bot.log
+StandardError=append:/home/pi/leveraged-etp-engine/trading_bot.err
 
 [Install]
 WantedBy=multi-user.target

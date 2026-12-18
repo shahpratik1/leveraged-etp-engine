@@ -174,6 +174,6 @@ flowchart TD
    * Morning run cuts off at `12:20 Europe/London`; afternoon run cuts off at `16:35 Europe/London` (355-minute job limit).
    * Syncs `active_trades.json`, `trades.jsonl`, and `notifications.jsonl` to `main` (up to 3 fetch/reset retries) and publishes `gh-pages` snapshots to **[https://shahpratik1.github.io/leveraged-etp-engine/](https://shahpratik1.github.io/leveraged-etp-engine/)**.
 2. **24/7 Raspberry Pi 5 Linux Daemon (`scripts/deploy_to_pi.sh` + `scripts/trading-bot.service`)**:
-   * Deploys via `rsync` to `trading212-pi` (`/home/shahpratik11/modest-bose`), preserves runtime `.json`/`.jsonl`/`.env`/`data/` state, and runs `--interval 5 --monitor-interval 10 --dashboard-port 8080 --dashboard-host ::` under `systemd`.
+   * Deploys via `rsync` to a configured Raspberry Pi host (`$PI_USER@$PI_HOST`, default `~/leveraged-etp-engine`), preserves runtime `.json`/`.jsonl`/`.env`/`data/` state, and runs `--interval 5 --monitor-interval 10 --dashboard-port 8080 --dashboard-host ::` under `systemd`.
 3. **Cloud Strategy Diagnostics & Local CLI (`.github/workflows/strategy_diagnostics.yml`, `scripts/diagnose_strategy.py`)**:
    * Run manual backtests, live-trade friction audits (45 bps default), or synthetic/real training (`scripts/train_ml_alpha.py`).

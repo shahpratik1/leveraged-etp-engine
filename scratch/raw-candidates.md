@@ -2,7 +2,7 @@
 
 **Run ID:** c7e491a2
 **Mode:** Surprise-Me (Repo-Grounded)
-**Subject:** 3x Leveraged ETP Quantitative Trading Engine (modest-bose)
+**Subject:** 3x Leveraged ETP Quantitative Trading Engine (leveraged-etp-engine)
 **Total Raw Candidates:** 46 Generated across 6 Frames + 6 Cross-Cutting Combinations
 
 ---

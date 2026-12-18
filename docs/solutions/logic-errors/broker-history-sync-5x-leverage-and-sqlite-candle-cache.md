@@ -65,4 +65,4 @@ Implemented `fetch_live_broker_notifications(client, universe, limit=25)`:
 - `tests/test_5x_leveraged_universe.py`: 7 passing tests (5x presence, ticker resolution, risk manager tagging, trade validation).
 - `tests/test_embedded_dashboard.py`: 7 passing tests including live historical order parsing.
 - Full suite: 183 tests passing in 37.6s.
-- Live deployment to Raspberry Pi (`192.168.68.50`): `trading-bot.service` active and `/api/data` verified returning live fills for `IONQl1_EQ`, `3LFEl_EQ`, and `3SEMd_EQ`.
+- Live deployment to Raspberry Pi (`<pi-host-ip>`): `trading-bot.service` active and `/api/data` verified returning live fills for `IONQl1_EQ`, `3LFEl_EQ`, and `3SEMd_EQ`.

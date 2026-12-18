@@ -167,12 +167,12 @@ Before submitting any live order, `RiskManager` & `Orchestrator` enforce:
 
 ### Option B: 24/7 Raspberry Pi 5 Linux Daemon
 ```bash
-# 1. Rsync code & restart systemd daemon (preserves remote .env, active_trades.json, data/)
-./scripts/deploy_to_pi.sh
+# 1. Configure target host/user (or pass user@host arg) & rsync code + restart systemd
+PI_USER=pi PI_HOSTS="pi@trading212-pi.local" ./scripts/deploy_to_pi.sh
 
-# 2. Inspect daemon & logs on trading212-pi
-ssh shahpratik11@trading212-pi.local "sudo systemctl status trading-bot"
-ssh shahpratik11@trading212-pi.local "tail -f /home/shahpratik11/modest-bose/trading_bot.log"
+# 2. Inspect daemon & logs on your Pi host
+ssh <pi-user>@<pi-host> "sudo systemctl status trading-bot"
+ssh <pi-user>@<pi-host> "tail -f /home/<pi-user>/leveraged-etp-engine/trading_bot.log"
 
 # 3. Pull live state files to local machine
 ./scripts/fetch_live_state.sh

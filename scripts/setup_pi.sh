@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
-APP_DIR="/home/shahpratik11/modest-bose"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="${APP_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 SERVICE_NAME="trading-bot"
 
 echo "========================================================"
@@ -24,9 +25,14 @@ echo "Installing trading engine dependencies..."
 # Core quantitative & data dependencies
 pip install -r "$APP_DIR/trading_system/requirements.txt"
 
-# 3. Setup systemd service
+SERVICE_USER="${PI_USER:-$(id -un)}"
+
+# 3. Setup systemd service (templated with active user and install path)
 echo "Configuring systemd service..."
-sudo cp "$APP_DIR/scripts/trading-bot.service" /etc/systemd/system/
+sed \
+  -e "s|^User=.*|User=${SERVICE_USER}|" \
+  -e "s|/home/pi/leveraged-etp-engine|${APP_DIR}|g" \
+  "$APP_DIR/scripts/trading-bot.service" | sudo tee /etc/systemd/system/trading-bot.service >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable "$SERVICE_NAME"
 sudo systemctl restart "$SERVICE_NAME"

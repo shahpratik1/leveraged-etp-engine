@@ -57,7 +57,7 @@ Updated `renderAlertsTable()` to display both pieces of information:
 ## Verification
 1. `tests/test_embedded_dashboard.py`: Verified `pnl_pct` assertion evaluates to `-7.25%` on -€2.00 loss and `None` on BUY.
 2. Full test suite: 183/183 tests passing.
-3. Live Pi runner verification via `curl http://192.168.68.50:8080/api/data`:
+3. Live Pi runner verification via `curl http://<pi-host-ip>:8080/api/data`:
    - `SL 3LFEl_EQ`: PnL: -€2.00 $\implies$ **-7.25%**
    - `SELL 3SEMd_EQ`: PnL: -€2.78 $\implies$ **-3.97%**
    - `SL 3LFEl_EQ`: PnL: -€3.14 $\implies$ **-5.51%**

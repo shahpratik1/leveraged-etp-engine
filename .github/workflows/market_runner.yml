@@ -2,7 +2,7 @@ name: Trading 212 Market Hours Live Runner
 
 on:
   # Automated triggers are driven exclusively by Cloudflare Worker Cron Triggers
-  # (07:55 & 12:25 Europe/London Mon-Fri via https://leveraged-etp-engine.11shahpratik.workers.dev/)
+  # (07:55 & 12:25 Europe/London Mon-Fri via the deployed Cloudflare Worker)
   workflow_dispatch:
     inputs:
       strategy:
