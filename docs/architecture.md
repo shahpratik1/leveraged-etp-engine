@@ -10,7 +10,7 @@
 
 | Dimension | Specification | Engineering Highlight |
 |---|---|---|
-| **Monitored Universe** | **120 Curated Pairs** | `CURATED_3X_PAIRS`: 101 EUR, 7 GBX, 6 GBP, 6 USD (`8` pairs support optional `5x` leverage when `ENABLE_5X_LEVERAGE=true`) |
+| **Monitored Universe** | **22 Active 1x / 125 Leveraged Pairs** | `CORE_1X_UNIVERSE`: 22 active 1x assets (36 in `CORE_1X_EXECUTION_MAP`); `CURATED_3X_PAIRS`: 125 pairs (105 EUR, 7 GBX, 6 GBP, 7 USD; 6 `Currency`, 9 with optional `5x` leverage) |
 | **Candle Horizon** | **`1y` Daily + `5d` `5m` Intraday** | Dual-horizon ingestion feeding 5-minute intraday features and daily macro structure into `compute_indicators()` |
 | **Market Data Feeds** | **Multi-Provider Waterfall** | Thread-safe sliding rate limiters (`FMP`, `Tiingo`, `Polygon.io`, `Alpha Vantage`) + keyless `Yahoo Chart`, `Stooq CSV`, `yfinance` & SQLite WAL delta cache |
 | **Active Strategies** | **`pullback` (Default), `ml_alpha`, `vwap`** | `StrategyRegistry` decouples signal generation (`pullback` 1x daily RSI(2) <= 15; `ml_alpha` 14-feature ONNX classifier; `vwap` session trend); `directional_trend` kept for backtest comparisons |
@@ -19,7 +19,7 @@
 | **Trailing Lifecycle** | **Progressive Ratchet + Time Decay** | `+1.5%` Breakeven lock, `+3.0%` Cushion (`+1.5%`), Chandelier `1.8x ATR`, Session Decay (`2.20 -> 1.15` floor), Runner `2.00`, Day-4 stagnancy exit |
 | **Session & DST Rules** | **`Europe/London` GMT/BST Aware** | `Trading212Client.get_market_session_info` (`08:00-16:30` London), 15m opening auction buffer, `16:20` asymmetric close evacuation |
 | **Order Hygiene** | **Pre-Flight Queue Reconciliation** | Purges stale market orders (`> 300s` or closed market) and deduplicates `in_flight_tickers` every scan cycle |
-| **Control Plane** | **`ConfigBus` & Embedded Workbench** | Multi-threaded HTTP server (`8888` default / `8080` CI & Pi), SSE `/stream`, 79 schema-validated keys, 3 profiles, fail-closed token auth |
+| **Control Plane** | **`ConfigBus` & Embedded Workbench** | Multi-threaded HTTP server (`8888` default / `8080` CI & Pi), SSE `/stream`, **95** schema-validated keys, 3 profiles, fail-closed token auth |
 | **Cloud & Edge Runners** | **Cloudflare Cron + Tunnel + Pi** | Automated morning (`07:55`) & afternoon (`12:25` London) GitHub Actions splits exposing the live Workbench over 3-tier Cloudflare Tunnel HTTPS (`--interval 15 --monitor-interval 60`), plus 24/7 Pi 5 `systemd` daemon |
 | **Verification** | **614 Unit + 201 E2E Tests** | Full Python `unittest` suite, Node.js `workbench.js` DOM harness, and 4-tier opaque-box E2E suite |
 
@@ -53,7 +53,7 @@ flowchart TD
         LSCR["LayaScreener / TechnicalFallbackScreener\nSession-Active Filtering & Decision Funnel"]
         REG["StrategyRegistry\nACTIVE_STRATEGY = 'pullback' (default), 'ml_alpha', or 'vwap'"]
         LSCR --> REG
-        REG --> ML_GATE{"ml_alpha ONNX Gate\nvol_drag <= 0.05, p >= 0.58, edge >= 0.15\nor vwap Trend Breakout?"}
+        REG --> ML_GATE{"Pullback (SMA150 + RSI2 <= 15)\nor ml_alpha ONNX / vwap Gates?"}
         ML_GATE -->|Rejected / Single-Stock Short| CASH_DEF["Cash Defense (NEUTRAL)"]
         ML_GATE -->|Qualified Signal| S4["4. Risk Sizing & Safety Gates"]
     end
@@ -108,8 +108,9 @@ flowchart TD
 ### 3.2 Leveraged Asset Universe & Currency Normalization
 
 * **`trading_system/data/leveraged_universe.py`**:
-  * Defines **`CURATED_3X_PAIRS` (`120` curated pairs)** spanning **`39` categories** (US Mega-Tech, Broad & Sector Indices, Global National Benchmarks, Commodities/Energy, Fixed Income, Quantum/Frontier Tech, Crypto Thematics). Currency mix: **101 EUR**, **7 GBX**, **6 GBP**, **6 USD** (`48` pairs have `short_3x_ticker == "None"`).
-  * Supports **8 `has_5x=True` pairs** (`QQQ` -> `5QQEl_EQ`/`SQQEl_EQ`, `SPY` -> `5SPEl_EQ`/`SSPEl_EQ`, `GLD` -> `GLD5a_EQ`, `TLT` -> `TLT5d_EQ`/`5STLd_EQ`, `MAGS` -> `MAG7m_EQ`, plus `^GDAXI`, `^FTSE`, `^STOXX50E`). By default `ENABLE_5X_LEVERAGE=False` (`MAX_LEVERAGE=3`); enabling 5x prioritizes 5x ETPs for qualifying high-conviction (`>= 0.85`), low-vol (`<= 0.35`) setups or when `PREFER_5X_LEVERAGE=True`.
+  * Defines **`CORE_1X_UNIVERSE` (`22` active assets)** and **`CORE_1X_EXECUTION_MAP` (`36` verified 1x mappings)** — 16 EUR UCITS ETFs & US/EU mega-cap stocks plus 6 active major EUR-denominated WisdomTree FX ETP pairs (15 total 1x FX mappings usable via `WATCHLIST`).
+  * Defines **`CURATED_3X_PAIRS` (`125` curated pairs)** across US Mega-Tech, Broad & Sector Indices, Global Benchmarks, Commodities/Energy, Fixed Income, Quantum/Frontier Tech, Crypto Thematics, and **6** `Currency` pairs. Currency mix: **105 EUR**, **7 GBX**, **6 GBP**, **7 USD**.
+  * Supports **9 `long_5x_ticker`-enabled pairs** (`QQQ` -> `5QQEl_EQ`/`SQQEl_EQ`, `SPY` -> `5SPEl_EQ`/`SSPEl_EQ`, `GLD` -> `GLD5a_EQ`, `TLT` -> `TLT5d_EQ`/`5STLd_EQ`, `MAGS` -> `MAG7m_EQ`, `^FTSE` -> `5UKXl_EQ`, `^STOXX50E` -> `5SX5m_EQ`, `EURUSD=X` -> `5CH6d_EQ`/`EUS5m_EQ`, `EURGBP=X` -> `GBE5m_EQ`/`EGB5m_EQ`). By default `USE_LEVERAGED_3X=False` and `ENABLE_5X_LEVERAGE=False` (`MAX_LEVERAGE=3`).
   * **LSE Pence Normalization**: `normalize_quote_to_eur()` converts `GBX` pence quotes (`/ 100` -> `GBP`) to `EUR` prior to sizing.
   * **Spot Long Accounting**: Every order on Trading 212 Invest buys shares ($Q > 0$); inverse short ETPs appreciate when underlyings decline (`P&L = (P_live - P_entry) * Q`).
 
@@ -119,14 +120,17 @@ flowchart TD
 
 * **`trading_system/strategies/`**:
   * `BaseStrategy` (`base.py`) & `@StrategyRegistry.register` (`registry.py`) expose unified `StrategySignal` outputs consumed by `LayaScreener` and `Orchestrator`.
-  * **`MLAlphaStrategy` (`ml_alpha.py`, Default `ACTIVE_STRATEGY = "ml_alpha"`)**:
+  * **`PullbackStrategy` (`pullback.py`, Default `ACTIVE_STRATEGY = "pullback"`, 1x Long-Only)**:
+    * Two transparent daily rules: `Close > SMA(150)` (`PULLBACK_TREND_SMA = 150`) and Wilder `RSI(2) <= 15` (`PULLBACK_MAX_RSI2 = 15.0`), rejecting synthetic data and earnings within `ENTRY_EARNINGS_BLACKOUT_DAYS = 2.0`.
+    * Runs exclusively at **1x** across `CORE_1X_UNIVERSE` (even if `USE_LEVERAGED_3X = True`), with `PULLBACK_MAX_SPREAD_PCT = 0.006`, `MIN_ORDER_NOTIONAL = 100.0`, `MAX_OPEN_POSITIONS = 4`, `ENTRY_CLOSE_BLACKOUT_MINUTES = 45`, wide catastrophe stop (`SWING_CAT_SL_PCT = 0.09`), and `SIMPLE_SWING_EXIT_MODE = True` (skips micro-ratchets and `16:20 UTC` dump; exits on `Close > SMA(5)` after at least one overnight session or `MAX_SWING_HOLD_DAYS = 10`).
+  * **`MLAlphaStrategy` (`ml_alpha.py`, Optional `ACTIVE_STRATEGY = "ml_alpha"`)**:
     * Loads LightGBM-exported ONNX model (`models/ml_alpha_v1.onnx` + `.meta.json`) via [`ONNXRunner`](trading_system/ml/onnx_runner.py), verifying SHA-256 `feature_hash` compatibility across **`14` features** (`trading_system/ml/features.py`) and enforcing `< 25ms` CPU inference with `[1.0, 0.0, 0.0]` (`CASH_DEFENSE`) fail-safe.
     * Gate sequence: `vol_drag_proxy <= 0.05` (`L^2 * realized_var_20`) -> ONNX `[p_cash, p_long, p_short]` -> `p_winner >= 0.58` & `(p_winner - p_cash) >= 0.15` -> `cooldown_bars >= 3` -> `LONG` (`exceptional >= 0.70`, else `favorable`) or `SHORT` (**broad index ETPs only** via Dual-Track Bear Shield; single stocks return Cash Defense).
     * Offline training (`trading_system/ml/labeling.py` & [`scripts/train_ml_alpha.py`](scripts/train_ml_alpha.py)) uses path-ordered **triple-barrier labeling** (stop first, then profit target, then `16:20` session cutoff) and **purged walk-forward cross-validation**.
   * **`VWAPStrategy` (`vwap.py`, Selectable Alternative)**:
     * Intraday session VWAP breakout/breakdown gated by `ENTRY_EARNINGS_BLACKOUT_DAYS = 2.0`, `MIN_ADX_TREND = 18.0`, VWAP distance band (`0.1%` to `3.5%`), daily trend hierarchy (`sma200`, `ema20 > ema50`, `close > ema20`), and Dual-Track Bear Shield for index shorts.
   * **`DirectionalTrendStrategy` (`directional_trend.py`, Legacy Backtest Only)**:
-    * Still registered in `StrategyRegistry` for `--backtest-strategy directional_trend` / `all` benchmark runs; excluded from `CONFIG_SCHEMA["ACTIVE_STRATEGY"]` (`allowed_values = ("ml_alpha", "vwap")`).
+    * Still registered in `StrategyRegistry` for `--backtest-strategy directional_trend` / `all` benchmark runs; excluded from `CONFIG_SCHEMA["ACTIVE_STRATEGY"]` (`allowed_values = ("pullback", "ml_alpha", "vwap")`).
 
 ---
 
@@ -158,7 +162,7 @@ flowchart TD
 ### 3.6 Control Workbench, ConfigBus & Cloudflare Tunnel Ingress
 
 * **`trading_system/config_schema.py` & `trading_system/config_bus.py`**:
-  * Exposes **79** schema-validated keys across **8 groups** (`strategy`, `screener`, `risk`, `exit_tsl`, `session`, `leverage`, `providers`, `runtime`), **`5`** `ML_ALPHA_DYNAMIC_SCHEMAS`, and **3 built-in profiles** (`balanced`, `conservative`, `momentum_strict`).
+  * Exposes **95** schema-validated keys across **8 groups** (`strategy`, `screener`, `risk`, `exit_tsl`, `session`, `leverage`, `providers`, `runtime`), **`5`** `ML_ALPHA_DYNAMIC_SCHEMAS`, and **3 built-in profiles** (`balanced`, `conservative`, `momentum_strict`).
   * Precedence: `Settings` defaults `< .env < os.environ < data/config_overrides.json`, persisted atomically with compare-and-swap `config_epoch_id` history (`data/config_epochs.jsonl`, cap 500).
   * Runtime changes classify as `hot_reload` or `restart_required` (e.g., `ACTIVE_STRATEGY`, `ML_MODEL_PATH`). `abort_stale_scan` aborts in-flight scans when an epoch commits mid-cycle.
 * **`trading_system/dashboard/server.py`, `auth.py`, `assets/workbench.js`**:

@@ -8,7 +8,7 @@
 [![Execution: Native Broker GTC Stop](https://img.shields.io/badge/Execution-Native%20GTC%20Stop%20%2B%20TSL-green?style=for-the-badge)](docs/PROFITABILITY_AND_STRATEGY_GUIDE.md)
 [![Live Monitor: Cloudflare Tunnel](https://img.shields.io/badge/Live_Monitor-Cloudflare%20Tunnel-F38020?style=for-the-badge&logo=cloudflare)](.github/workflows/market_runner.yml)
 
-An institutional quantitative algorithmic trading engine engineered for **Trading 212 Invest (Spot)** — defaulting to a long-only **1x daily uptrend `pullback` strategy** (`Close > SMA(150)`, Wilder `RSI(2) <= 15`, `Close > SMA(5)` or 10-session time exit, wide 7-9% catastrophe stop, 16-asset `CORE_1X_UNIVERSE`), with selectable **`ml_alpha`** (5-minute LightGBM/ONNX) and **`vwap`** strategies for 3x/5x leveraged ETPs.
+An institutional quantitative algorithmic trading engine engineered for **Trading 212 Invest (Spot)** — defaulting to a long-only **1x daily uptrend `pullback` strategy** (`Close > SMA(150)`, Wilder `RSI(2) <= 15`, `Close > SMA(5)` or 10-session time exit, wide 7–9% catastrophe stop cap `SWING_CAT_SL_PCT=0.09`, **22-asset `CORE_1X_UNIVERSE`** including 6 major EUR-denominated FX ETP pairs), with selectable **`ml_alpha`** (5-minute LightGBM/ONNX) and **`vwap`** strategies for 3x/5x leveraged ETPs across **125 curated pairs**.
 
 Operates a deterministic **5-step quantitative pipeline** with automated **Cloudflare Worker Cron -> GitHub Actions split sessions** (`Europe/London` DST-aware) and an authenticated **live Web Control Workbench** exposed securely over **Cloudflare Tunnel** (`https://*.trycloudflare.com` HTTP/2, optional Named Tunnel, or `localhost.run` SSH fallback) generated automatically by each workflow run.
 
@@ -83,21 +83,26 @@ flowchart TD
 
 ## Core Quantitative Edge & Safeguards
 
-### 1. Zero CFD Financing Fees (Spot ETP Execution)
-* All trades execute as **spot equity buy orders ($Q > 0$) on European / UK exchanges** across a curated **120-pair universe** (`CURATED_3X_PAIRS` in [`leveraged_universe.py`](trading_system/data/leveraged_universe.py)).
-* Bear exposure routes through **inverse ETPs** (`QQQSm_EQ`, `3USSm_EQ`, `3SESl_EQ`) rather than margin shorts, eliminating overnight CFD borrow and financing costs.
-* Currency mix across the 120 pairs: **101 EUR**, **7 GBX**, **6 GBP**, **6 USD** (~84% EUR-native coverage; LSE GBX pence quotes automatically divide by 100 before FX conversion).
+### 1. Zero CFD Financing Fees & 1x-First Spot Execution
+* **Default `pullback` mode (1x Long-Only)**: Scans **22 active assets** in `CORE_1X_UNIVERSE` (16 liquid EUR UCITS ETFs & US/EU mega-cap leaders plus 6 major EUR-denominated WisdomTree FX ETP pairs, drawn from **36** verified mappings in `CORE_1X_EXECUTION_MAP`), avoiding daily-reset leverage volatility drag.
+* **Optional Leveraged ETP mode (`ml_alpha` / `vwap` + `USE_LEVERAGED_3X=true`)**: Executes spot equity buy orders ($Q > 0$) on European / UK exchanges across a curated **125-pair universe** (`CURATED_3X_PAIRS` in [`leveraged_universe.py`](trading_system/data/leveraged_universe.py)), including **6** `Currency` pairs and **9** pairs with optional `5x` leverage. Bear exposure routes through **inverse ETPs** (`QQQSm_EQ`, `3USSm_EQ`, `3SESl_EQ`) rather than margin shorts, eliminating overnight CFD borrow and financing costs.
+* Currency mix across the 125 pairs: **105 EUR**, **7 GBX**, **6 GBP**, **7 USD** (~84% EUR-native coverage; LSE GBX pence quotes automatically divide by 100 before FX conversion).
 
-### 2. Machine Learning Alpha on 5-Minute Bars (`ml_alpha`, Default)
-* Replaced legacy daily-only heuristics with a **dual-horizon (`1y` daily + `5d` `5m` intraday) pipeline**: [`Trading212Client.get_5m_candles`](trading_system/data/trading212_client.py) feeds intraday bars directly into `compute_indicators()` alongside daily macro context.
+### 2. Default Strategy: 1x Daily Uptrend Pullback (`pullback`)
+* [`PullbackStrategy`](trading_system/strategies/pullback.py) trades two transparent daily rules (long-only): `Close > SMA(150)` (`PULLBACK_TREND_SMA=150`) and Wilder `RSI(2) <= 15` (`PULLBACK_MAX_RSI2=15.0`), rejecting synthetic data and earnings within `ENTRY_EARNINGS_BLACKOUT_DAYS=2.0`.
+* **Simple Swing Exit (`SIMPLE_SWING_EXIT_MODE=True`)**: Wide catastrophe stop (`SWING_CAT_SL_PCT=0.09`), no intraday micro-ratchets or `16:20 UTC` dump, and clean exit when `Close > SMA(5)` after at least one overnight session or `MAX_SWING_HOLD_DAYS=10`.
+* **Tighter Cost & Portfolio Caps**: `PULLBACK_MAX_SPREAD_PCT=0.006` (0.60%), `MIN_ORDER_NOTIONAL=100.0` EUR, `MAX_OPEN_POSITIONS=4`, `ENTRY_CLOSE_BLACKOUT_MINUTES=45`, and persistent `data/daily_cb_state.json` circuit-breaker baselines.
+
+### 3. Optional ML Alpha (`ml_alpha`) & VWAP (`vwap`) on 5-Minute Bars
+* Replaced legacy daily-only heuristics with a **dual-horizon (`1y` daily + `5d` `5m` intraday) pipeline** used when running `ml_alpha` or `vwap`: [`Trading212Client.get_5m_candles`](trading_system/data/trading212_client.py) feeds intraday bars directly into `compute_indicators()` alongside daily macro context.
 * [`MLAlphaStrategy`](trading_system/strategies/ml_alpha.py) evaluates **14 zero-lookahead features** (`vol_drag_proxy`, Kaufman ER 10/20, variance ratio, ATR percentile rank, EMA spread/slope Z-score, signed DMI strength, volume Z-score, range expansion, gap ratio, and `lse_time_remaining` to 16:20 cutoff) via ONNX Runtime (`models/ml_alpha_v1.onnx`, verified at load via SHA-256 `feature_hash`).
 * **Built-in Decay Shield**: Immediately vetoes entries when leveraged realized variance drag `vol_drag_proxy > 0.05` (`L^2 * realized_var_20`), enforces `ML_MIN_CONFIDENCE >= 0.58`, requires margin over Cash Defense `ML_MIN_EDGE_MARGIN >= 0.15`, and applies `ML_COOLDOWN_BARS = 3`.
 
-### 3. Dual-Track Bear Regime Shield (`ml_alpha` & `vwap`)
-* Both active strategies (`ml_alpha` and `vwap`) permit `SHORT` signals via inverse ETPs **only on broad market indices** (`QQQ`, `SPY`, `SMH`, `^NDX`, `^GSPC`, `^STOXX50E`, `3USL`, `QQQ3`).
+### 4. Dual-Track Bear Regime Shield (`ml_alpha` & `vwap`)
+* Both leveraged-capable strategies (`ml_alpha` and `vwap`) permit `SHORT` signals via inverse ETPs **only on broad market indices** (`QQQ`, `SPY`, `SMH`, `^NDX`, `^GSPC`, `^STOXX50E`, `3USL`, `QQQ3`).
 * Bearish signals on individual stocks automatically route to **Cash Defense (`NEUTRAL`)**, avoiding single-stock short squeezes and wide exotic spreads.
 
-### 4. 100% Pure Trailing Stop Loss & Native Broker GTC Protection
+### 5. 100% Pure Trailing Stop Loss & Native Broker GTC Protection
 * `PURE_TSL_MODE = True` eliminates take-profit limit orders (preventing `400 Bad Request: Selling more equities than owned` share locks).
 * Initial protective stop is placed immediately after fill (`POST /equity/orders/stop`) at `2.2 * ATR` (clamped `2.5%` to `8.0%` via `ETP_MIN_SL_PCT` / `ETP_MAX_SL_PCT`).
 * **Monotonic Ratchet & Session-Day Decay**:
@@ -159,14 +164,14 @@ When running locally or on a Raspberry Pi (`scripts/deploy_to_pi.sh`), open `htt
 ### Option C: Historical Backtesting & Strategy Diagnostics
 
 ```bash
-# 1. Backtest ML Alpha on QQQ over 1 year
-./venv/bin/python3 -m trading_system.orchestrator --backtest --backtest-strategy ml_alpha --backtest-symbol QQQ --backtest-period 1y
+# 1. Backtest default 1x Pullback on QQQ over 1 year
+./venv/bin/python3 -m trading_system.orchestrator --backtest --backtest-strategy pullback --backtest-symbol QQQ --backtest-period 1y
 
-# 2. Compare ml_alpha vs vwap (or 'all' strategies including legacy directional_trend)
+# 2. Compare ml_alpha vs vwap (or 'all' strategies including pullback and legacy directional_trend)
 ./venv/bin/python3 -m trading_system.orchestrator --backtest --backtest-strategy both --backtest-symbol QQQ --backtest-period 1y
 
 # 3. Run friction-adjusted (45 bps) edge & exit attribution diagnostics
-./venv/bin/python3 scripts/diagnose_strategy.py --backtest-symbol QQQ --backtest-period 1y --strategy-filter ml_alpha --cost-bps 45.0
+./venv/bin/python3 scripts/diagnose_strategy.py --backtest-symbol QQQ --backtest-period 1y --strategy-filter pullback --cost-bps 45.0
 
 # 4. Audit live closed trades from trades.jsonl
 ./venv/bin/python3 scripts/diagnose_strategy.py --trades trades.jsonl --cost-bps 45.0
@@ -225,7 +230,7 @@ PANIC_FLATTEN_TOKEN=
 
 ## Curated Leveraged ETP Universe (`CURATED_3X_PAIRS`)
 
-The engine tracks **120 curated underlyings** across US Mega-Tech, Global Indices, Commodities, Sovereign Fixed Income, Frontier/Quantum Tech, Crypto Thematics, FX, and Sector ETFs (`101 EUR`, `7 GBX`, `6 GBP`, `6 USD`):
+The engine tracks **22 active 1x assets** in `CORE_1X_UNIVERSE` (36 total mappings in `CORE_1X_EXECUTION_MAP`) when running default **`pullback`**, and **125 curated underlyings** in `CURATED_3X_PAIRS` when running leveraged **`ml_alpha` / `vwap`** (`105 EUR`, `7 GBX`, `6 GBP`, `7 USD`; **6** `Currency` pairs including `EURUSD=X`, `EURGBP=X`, `EURJPY=X`, `EURCHF=X`, `USDJPY=X`, `GBPUSD=X`):
 
 | Underlying Asset | Category | 3x Long ETP | 3x Inverse Short ETP | Optional 5x ETP (`ENABLE_5X_LEVERAGE=true`) | Listing Ccy |
 |---|---|---|---|---|---|
@@ -239,7 +244,7 @@ The engine tracks **120 curated underlyings** across US Mega-Tech, Global Indice
 | **TLT** (20+ Yr US Treasury) | Fixed Income | `3TYLm_EQ` | `3TYSm_EQ` | `TLT5d_EQ` / `5STLd_EQ` | EUR |
 | **BTC / ETH** | Crypto Thematic | `BTC3EURs_EQ` / `ETH3EURs_EQ` | *Long-focused / asset-specific* | *3x Capped* | EUR |
 
-*Note: `ENABLE_5X_LEVERAGE` defaults to `false` (`MAX_LEVERAGE = 3`). When `ENABLE_5X_LEVERAGE=true`, the **8** `has_5x=True` universe pairs (`QQQ`, `SPY`, `GLD`, `TLT`, `MAGS`, `^GDAXI`, `^FTSE`, `^STOXX50E`) can promote to 5x execution.*
+*Note: `USE_LEVERAGED_3X` and `ENABLE_5X_LEVERAGE` default to `false` (`MAX_LEVERAGE = 3`). In optional leveraged mode with `ENABLE_5X_LEVERAGE=true`, the **9** `long_5x_ticker`-enabled universe pairs (`QQQ`, `SPY`, `GLD`, `TLT`, `MAGS`, `^FTSE`, `^STOXX50E`, `EURUSD=X`, `EURGBP=X`) can promote to 5x execution.*
 
 ---
 
@@ -255,7 +260,7 @@ The repository includes **614 unit and integration tests** (including a Node.js 
 ./run_e2e_tests.sh
 
 # Targeted suites
-./venv/bin/python3 -m unittest tests/test_ml_alpha.py tests/test_5m_strategy_pipeline.py
+./venv/bin/python3 -m unittest tests/test_pullback_system.py tests/test_ml_alpha.py tests/test_5m_strategy_pipeline.py
 ./venv/bin/python3 -m unittest tests/test_default_strategy_and_runner_workflow.py tests/test_workbench_assets.py
 ./venv/bin/python3 -m unittest tests/test_diagnose_strategy.py tests/test_config_bus.py
 ```
@@ -265,7 +270,7 @@ The repository includes **614 unit and integration tests** (including a Node.js 
 ## Documentation Index
 
 * **[Live Architecture Blueprint](docs/architecture.md)**: Full 5-step pipeline, 5m ingestion + SQLite WAL cache, risk gates, Pure TSL lifecycle, dashboard control plane, and cloud/Pi deployment topologies.
-* **[Strategy Guide: ML Alpha (5m) & VWAP](docs/strategy-ml-alpha.md)**: Detailed formulation of the default `ml_alpha` ONNX classifier, 14 features, triple-barrier labeling, `vwap` strategy, and `diagnose_strategy.py`.
+* **[Strategy Guide: ML Alpha (5m) & VWAP](docs/strategy-ml-alpha.md)**: Detailed formulation of the optional `ml_alpha` ONNX classifier, 14 features, triple-barrier labeling, `vwap` strategy, and `diagnose_strategy.py`.
 * **[Quantitative Edge & Profitability Guide](docs/PROFITABILITY_AND_STRATEGY_GUIDE.md)**: Volatility drag ($-\frac{1}{2}L^2\sigma^2$), Schmitt hysteresis TSL ratchet math, and friction-adjusted edge governance.
 * **[Operating Manual & SOP](docs/operating-manual.md)**: Trading 212 API scopes, rate limits, ConfigBus controls, GitHub Actions + Cloudflare Tunnel workflow, and Raspberry Pi operations.
 * **[Cloudflare Worker Cron Setup](cloudflare-cron/README.md)**: `Europe/London` GMT/BST cron scheduler triggering automated morning & afternoon sessions.

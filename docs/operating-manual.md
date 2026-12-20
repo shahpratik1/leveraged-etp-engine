@@ -15,8 +15,8 @@ TRADING212_API_KEY=your_trading212_api_key_here
 TRADING212_API_SECRET=your_trading212_api_secret_here
 USE_LIVE=false                      # 'false' = Demo/Practice API; 'true' = Real Money Live API
 
-# Strategy Selection ('ml_alpha' default; 'vwap' alternative)
-ACTIVE_STRATEGY=ml_alpha
+# Strategy Selection ('pullback' default; 'ml_alpha' and 'vwap' alternatives)
+ACTIVE_STRATEGY=pullback
 
 # Quantitative Risk & Session Parameters (overrides Settings defaults)
 DEFAULT_ACCOUNT_EQUITY=10000.0
@@ -27,11 +27,11 @@ DAILY_MAX_DRAWDOWN_PCT=0.02         # 2.0% daily drawdown circuit breaker
 SESSION_CLOSE_CUTOFF_UTC=16:20      # Asymmetric session close target (also checks 16:20 Europe/London)
 ENTRY_EARNINGS_BLACKOUT_DAYS=2.0    # 48h earnings blackout window
 
-# Leverage Controls
-USE_LEVERAGED_3X=true
+# Leverage Controls (ignored by default long-only 1x 'pullback' strategy)
+USE_LEVERAGED_3X=false
 ENABLE_CRYPTO_3X=true
 ENABLE_COMMODITIES_3X=true
-ENABLE_5X_LEVERAGE=false            # Set 'true' to enable 5x promotion on the 8 qualifying universe pairs
+ENABLE_5X_LEVERAGE=false            # Set 'true' to enable 5x promotion on the 9 qualifying universe pairs
 PREFER_5X_LEVERAGE=false
 MAX_LEVERAGE=3                      # Auto-synced to 5 when ENABLE_5X_LEVERAGE=true without explicit MAX_LEVERAGE
 
@@ -113,16 +113,18 @@ Entry Fill (Spot Market Buy Q > 0)
 ## 4. Strategy Modes, Leverage & Currency Rules
 
 ### 4.1 Registered Strategies
-* **`ml_alpha` (Default)**: Evaluates 14 zero-lookahead features (`trading_system/ml/features.py`, computed on `5m` bars when `>= 20` 5m bars exist) via `models/ml_alpha_v1.onnx`. Enforces `ML_MAX_VOL_DRAG_CUTOFF = 0.05`, `ML_MIN_CONFIDENCE = 0.58`, `ML_MIN_EDGE_MARGIN = 0.15`, `ML_COOLDOWN_BARS = 3`, and Dual-Track Bear Shield.
+* **`pullback` (Default, 1x Long-Only)**: Scans **22 active assets** in `CORE_1X_UNIVERSE` (16 EUR UCITS ETFs & mega-cap leaders plus 6 EUR-denominated WisdomTree FX ETP pairs). Enters on daily `Close > SMA(150)` and Wilder `RSI(2) <= 15`, enforces `PULLBACK_MAX_SPREAD_PCT = 0.006`, `MIN_ORDER_NOTIONAL = 100.0`, `MAX_OPEN_POSITIONS = 4`, `ENTRY_CLOSE_BLACKOUT_MINUTES = 45`, wide `SWING_CAT_SL_PCT = 0.09` stop cap, and exits cleanly on `Close > SMA(5)` after at least one overnight session or `MAX_SWING_HOLD_DAYS = 10` (`SIMPLE_SWING_EXIT_MODE = True`).
+* **`ml_alpha` (Optional, 3x/5x Capable)**: Evaluates 14 zero-lookahead features (`trading_system/ml/features.py`, computed on `5m` bars when `>= 20` 5m bars exist) via `models/ml_alpha_v1.onnx`. Enforces `ML_MAX_VOL_DRAG_CUTOFF = 0.05`, `ML_MIN_CONFIDENCE = 0.58`, `ML_MIN_EDGE_MARGIN = 0.15`, `ML_COOLDOWN_BARS = 3`, and Dual-Track Bear Shield.
 * **`vwap` (Selectable Alternative)**: Intraday session VWAP breakout/breakdown requiring `ADX >= 18.0`, VWAP distance in `[0.1%, 3.5%]`, `sma200` & `ema20 > ema50` daily trend alignment, earnings `> 2.0d`, and Dual-Track Bear Shield.
 * **`directional_trend` (Legacy Backtest Only)**: Retained in `StrategyRegistry` for `--backtest-strategy` comparisons; blocked from `CONFIG_SCHEMA["ACTIVE_STRATEGY"]`.
 
 ### 4.2 Universe, 3x vs 5x Promotion & `GBX` Scaling
-* **Curated Universe (`120` pairs)**: `101 EUR`, `7 GBX`, `6 GBP`, `6 USD`. Validate mappings against Trading 212 instruments cache with:
+* **1x Core Universe (`22` active / `36` mapped)**: Used automatically by `pullback` (or when `USE_LEVERAGED_3X=false`), including **6** active major EUR FX pairs (`EURUSD=X`, `USDEUR=X`, `EURGBP=X`, `GBPEUR=X`, `EURJPY=X`, `EURCHF=X`) and **15** total 1x FX mappings in `CORE_1X_EXECUTION_MAP`.
+* **Curated Leveraged Universe (`125` pairs)**: `105 EUR`, `7 GBX`, `6 GBP`, `7 USD` (including **6** `Currency` pairs). Validate mappings against Trading 212 instruments cache with:
   ```bash
   ./venv/bin/python3 scripts/validate_t212_tickers.py
   ```
-* **Optional `5x` ETPs (`ENABLE_5X_LEVERAGE=true`)**: Only **8** pairs support 5x leverage (`QQQ` `5QQEl_EQ`/`SQQEl_EQ`, `SPY` `5SPEl_EQ`/`SSPEl_EQ`, `GLD` `GLD5a_EQ`, `TLT` `TLT5d_EQ`/`5STLd_EQ`, `MAGS` `MAG7m_EQ`, plus `^GDAXI`, `^FTSE`, `^STOXX50E`). Single equities remain 3x UCITS-capped.
+* **Optional `5x` ETPs (`ENABLE_5X_LEVERAGE=true`)**: **9** pairs support 5x leverage (`QQQ`, `SPY`, `GLD`, `TLT`, `MAGS`, `^FTSE`, `^STOXX50E`, `EURUSD=X`, `EURGBP=X`). Single equities remain 3x UCITS-capped.
 * **LSE Pence (`GBX`) Conversion**: `normalize_quote_to_eur()` divides pence quotes by `100` to `GBP` and converts to `EUR` prior to enforcing `<= 20%` position cap.
 
 ---
@@ -148,7 +150,7 @@ Before submitting any live order, `RiskManager` & `Orchestrator` enforce:
 * Open `http://localhost:8888/` locally (or `http://localhost:8080/` when `--dashboard-port 8080` is passed).
 * **Routes**: `/` (HTML Workbench UI), `/api/data` (`/data.json`), `/api/schema/config`, `/api/config`, SSE `/stream` (`/api/stream`, `/events` with 10s heartbeat).
 * **Authentication (Fail-Closed)**: Mutating `POST` routes (`/api/config/preview`, `/api/config`, `/api/params`, `/api/positions/*/re-epoch`, `/api/panic`, `/api/resume`) require Bearer token authentication (`DASHBOARD_AUTH_TOKEN` -> `PANIC_FLATTEN_TOKEN` -> auto-generated `0600` file `data/.dashboard_token`). Unlock from the header **Locked (Read-Only)** button or send `Authorization: Bearer <token>`.
-* **View Modes & Profiles**: Switch between **Simple Mode** (`pullback`/`ml_alpha`/`vwap`, Risk tiers `0.75%`/`1.5%`/`2.0%`) and **Advanced Mode** (`79` schema parameters, Decision Funnel deep links, profiles `balanced`, `conservative`, `momentum_strict`). Note changing `ACTIVE_STRATEGY` marks `pending_restart_keys` until engine restart (`reload_mode="restart_required"`).
+* **View Modes & Profiles**: Switch between **Simple Mode** (`pullback`/`ml_alpha`/`vwap`, Risk tiers `0.75%`/`1.5%`/`2.0%`) and **Advanced Mode** (**95** schema parameters, Decision Funnel deep links, profiles `balanced`, `conservative`, `momentum_strict`). Note changing `ACTIVE_STRATEGY` marks `pending_restart_keys` until engine restart (`reload_mode="restart_required"`).
 
 ### 6.2 GitHub Actions Live Cloudflare Tunnel Access
 * Every `market_runner.yml` execution installs `cloudflared`, binds the Workbench server to `0.0.0.0:8080`, and attempts 3 ingress tiers:
@@ -189,5 +191,5 @@ ssh <pi-user>@<pi-host> "tail -f /home/<pi-user>/leveraged-etp-engine/trading_bo
 ./venv/bin/python3 -m trading_system.orchestrator --strategy pullback --interval 15 --monitor-interval 60 --dashboard-port 8080
 
 # Friction-adjusted strategy audit (45 bps default)
-./venv/bin/python3 scripts/diagnose_strategy.py --backtest-symbol QQQ --backtest-period 1y --strategy-filter ml_alpha
+./venv/bin/python3 scripts/diagnose_strategy.py --backtest-symbol QQQ --backtest-period 1y --strategy-filter pullback
 ```

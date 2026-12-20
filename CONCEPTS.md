@@ -46,8 +46,12 @@ A time-decay exit discipline across completed exchange days: un-tiered stops tig
 A rule exempting strong trend winners (`gain_pct >= 3.0%` or cushion locked) from time-decay tightening, giving them full Chandelier room (`TSL_DECAY_RUNNER_MULT = 2.00`) to compound multi-session trends.
 *Avoid: Universal decay choking*
 
+### 1x Daily Uptrend Pullback (`pullback`)
+The default long-only swing strategy (`ACTIVE_STRATEGY = "pullback"`, `USE_LEVERAGED_3X = False`) operating across **22 active assets** in `CORE_1X_UNIVERSE` (16 liquid EUR UCITS ETFs & US/EU mega-caps plus 6 major EUR-denominated WisdomTree FX ETP pairs; **36** total mappings in `CORE_1X_EXECUTION_MAP`). Enters when `Close > SMA(150)` and Wilder `RSI(2) <= 15` (with `PULLBACK_MAX_SPREAD_PCT = 0.006`, `MIN_ORDER_NOTIONAL = 100.0`, `MAX_OPEN_POSITIONS = 4`, `ENTRY_CLOSE_BLACKOUT_MINUTES = 45`, and synthetic/earnings vetoes). Under `SIMPLE_SWING_EXIT_MODE = True`, it uses a wide catastrophe stop (`SWING_CAT_SL_PCT = 0.09`), skips intraday micro-ratchets and `16:20 UTC` evacuation, and exits on `Close > SMA(5)` after at least one overnight session or `MAX_SWING_HOLD_DAYS = 10`.
+*Avoid: Tight intraday stops, micro-ratchet whipsaws, daily-reset 3x chop decay*
+
 ### Pluggable Strategy Engine & Dual-Track Bear Shield
-Decouples signal generation behind `BaseStrategy` and `StrategyRegistry`, allowing configuration-driven switching between **`ml_alpha`** (default `5m` 14-feature LightGBM/ONNX classifier) and **`vwap`** (intraday VWAP session trend; legacy `directional_trend` is retained for backtests only). Both active strategies confine `SHORT` inverse-ETP entries to broad indices (`QQQ`, `SPY`, `SMH`, `^NDX`, `^GSPC`, `^STOXX50E`, `3USL`, `QQQ3`) and route bearish single stocks to Cash Defense.
+Decouples signal generation behind `BaseStrategy` and `StrategyRegistry`, allowing configuration-driven switching between **`pullback`** (default 1x daily long-only uptrend pullback), **`ml_alpha`** (optional `5m` 14-feature LightGBM/ONNX classifier), and **`vwap`** (optional intraday VWAP session trend; legacy `directional_trend` is retained for backtests only). Both leveraged-capable strategies (`ml_alpha` and `vwap`) confine `SHORT` inverse-ETP entries to broad indices (`QQQ`, `SPY`, `SMH`, `^NDX`, `^GSPC`, `^STOXX50E`, `3USL`, `QQQ3`) and route bearish single stocks to Cash Defense.
 *Avoid: Single-stock leveraged shorting, monolithic hardcoded screeners*
 
 ### Triple-Barrier Labeling & Purged Walk-Forward CV
