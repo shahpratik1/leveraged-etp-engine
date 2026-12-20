@@ -132,8 +132,18 @@ class TestPullbackSystem(unittest.TestCase):
         self.assertFalse(sig_earnings.is_actionable)
 
     def test_core_1x_universe_and_market_hours(self) -> None:
-        self.assertEqual(len(CORE_1X_UNIVERSE), 16)
+        self.assertEqual(len(CORE_1X_UNIVERSE), 22)
         self.assertEqual(resolve_1x_execution_ticker("META"), "FB_US_EQ")
+        self.assertEqual(resolve_1x_execution_ticker("EURUSD=X"), "XBJQd_EQ")
+        self.assertEqual(resolve_1x_execution_ticker("USDEUR=X"), "EUUSm_EQ")
+        self.assertEqual(resolve_1x_execution_ticker("EURGBP=X"), "GBEUm_EQ")
+        self.assertEqual(resolve_1x_execution_ticker("GBPEUR=X"), "EUGBm_EQ")
+        self.assertEqual(resolve_1x_execution_ticker("EURJPY=X"), "JPEUm_EQ")
+        self.assertEqual(resolve_1x_execution_ticker("EURCHF=X"), "CHEUm_EQ")
+        self.assertEqual(resolve_1x_execution_ticker("USDJPY=X"), "SJPYl_EQ")
+        self.assertEqual(resolve_1x_execution_ticker("GBPUSD=X"), "LGBPl_EQ")
+        self.assertEqual(resolve_1x_underlying("XBJQd_EQ"), "EURUSD=X")
+        self.assertEqual(resolve_1x_underlying("EUUSm_EQ"), "USDEUR=X")
         self.assertEqual(resolve_1x_execution_ticker("SPY"), "VUSAa_EQ")
         self.assertEqual(resolve_1x_execution_ticker("QQQ"), "SXRVd_EQ")
         self.assertEqual(resolve_1x_execution_ticker("VUSA.AS"), "VUSAa_EQ")
@@ -158,8 +168,20 @@ class TestPullbackSystem(unittest.TestCase):
             Trading212Client.get_market_session_info("SAP.DE")["exchange"],
             "XETRA",
         )
-        for etf in ("VUSA.AS", "SXRV.DE", "EUNL.DE", "4GLD.DE"):
+        self.assertEqual(
+            Trading212Client.get_market_session_info("EUUSm_EQ")["exchange"],
+            "BORSA_ITALIANA",
+        )
+        for etf in ("VUSA.AS", "SXRV.DE", "EUNL.DE", "4GLD.DE", "EURUSD=X", "USDEUR=X", "EURGBP=X", "EURJPY=X", "EURCHF=X"):
             self.assertIn(etf, MarketDataProvider._NON_EQUITY_SYMBOLS)
+        rm = RiskManager()
+        self.assertFalse(rm._is_leveraged_etp_ticker("XBJQd_EQ"))
+        self.assertFalse(rm._is_leveraged_etp_ticker("EUUSm_EQ"))
+        self.assertTrue(rm._is_leveraged_etp_ticker("USE3m_EQ"))
+        self.assertTrue(rm._is_leveraged_etp_ticker("5CH6d_EQ"))
+        from trading_system.data.leveraged_universe import USD_TICKERS
+        for usd_fx in ("LGBPl_EQ", "SGBPl_EQ", "LJPYl_EQ", "SJPYl_EQ", "LJP3l_EQ", "SJP3l_EQ"):
+            self.assertIn(usd_fx, USD_TICKERS)
 
     def test_compute_indicators_populates_sma150_and_wilder_rsi2(self) -> None:
         candles = _make_pullback_candles(169)  # Ends right after a 2-day sharp pullback (indices 165, 166)

@@ -1409,7 +1409,7 @@ class Trading212Client:
             )
 
         # 6. Borsa Italiana Milan - 09:00 to 17:30 CET/CEST (08:00-16:30 UTC winter, 07:00-15:30 UTC summer)
-        elif upper_ticker.endswith(".MI") or upper_ticker in ("FTSEMIB.MI", "FTSEMIB", "MIB"):
+        elif upper_ticker.endswith(".MI") or upper_ticker.endswith("M_EQ") or upper_ticker in ("FTSEMIB.MI", "FTSEMIB", "MIB"):
             exchange = "BORSA_ITALIANA"
             open_time_str, close_time_str, tz_label = _resolve_local_window_utc(
                 "Europe/Rome", 9, 0, 17, 30, "Milan"
@@ -1660,6 +1660,9 @@ class MarketDataProvider:
         "URNM", "KWEB", "XLF", "XLE", "XLV", "XLI", "GLD", "SLV",
         "USO", "BNO", "UNG", "COFF", "WEAT", "HG=F", "SILV", "TLT",
         "BUND", "BTP", "3GIL", "BLC", "BTC-USD", "ETH-USD", "GBPUSD=X",
+        "EURUSD=X", "USDEUR=X", "EURGBP=X", "GBPEUR=X", "EURJPY=X", "JPYEUR=X",
+        "EURCHF=X", "CHFEUR=X", "EURAUD=X", "AUDEUR=X", "EURNOK=X", "EURSEK=X",
+        "USDCNY=X", "USDJPY=X",
         "VUSA.AS", "SXR8.DE", "SXRV.DE", "EUNL.DE", "EXS1.DE", "EUN2.DE",
         "QDVE.DE", "4GLD.DE", "XDWT.DE", "VWCE.DE", "XNAS.DE",
     }
@@ -1720,7 +1723,7 @@ class MarketDataProvider:
             return None
 
         # Fast exit for indices, commodities, currencies, cryptos, and ETFs (no corporate earnings)
-        if clean in cls._NON_EQUITY_SYMBOLS or any(clean.startswith(p) for p in [
+        if clean in cls._NON_EQUITY_SYMBOLS or clean.endswith("=X") or any(clean.startswith(p) for p in [
             "^", "EUR", "GBP", "BTC", "ETH", "SOL", "XRP", "ADA", "USD"
         ]):
             return None

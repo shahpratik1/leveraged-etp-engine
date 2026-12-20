@@ -223,8 +223,8 @@ class TestWorldwideThematicExpansion(unittest.TestCase):
 
     def test_multi_asset_worldwide_curated_expansion(self):
         """Verify all multi-asset pairs, aliases, crypto sessions, and categories."""
-        # 1. Total pairs count
-        self.assertEqual(len(self.universe.pairs), 120)
+        # 1. Total pairs count (120 + 5 verified 3x/5x FX pairs)
+        self.assertEqual(len(self.universe.pairs), 125)
 
         # 2. Key newly added assets lookup (EUR first preference)
         expanded_checks = {
@@ -267,6 +267,11 @@ class TestWorldwideThematicExpansion(unittest.TestCase):
             "SHEL": ("Commodity", "3LRDl_EQ", None),
             "RR": ("Space & Aerospace", "3LRRl_EQ", None),
             "GBPUSD=X": ("Currency", "GBUSl_EQ", "USGBl_EQ"),
+            "EURUSD=X": ("Currency", "USE3m_EQ", "EUS3m_EQ"),
+            "EURGBP=X": ("Currency", "GBE3m_EQ", "EGB3m_EQ"),
+            "EURJPY=X": ("Currency", "JPE3m_EQ", "EJP3m_EQ"),
+            "EURCHF=X": ("Currency", "CHE3m_EQ", "ECH3m_EQ"),
+            "USDJPY=X": ("Currency", "SJP3l_EQ", "LJP3l_EQ"),
             # Frontier themes: Quantum, Space, Memory, AI Infrastructure, Cybersecurity
             "IONQ": ("Quantum Computing", "ION3a_EQ", None),
             "RGTI": ("Quantum Computing", "RGT3a_EQ", None),
