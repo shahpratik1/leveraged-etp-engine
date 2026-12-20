@@ -9,7 +9,7 @@
 
 ### Unit, Integration & Workbench DOM Suite (`tests/test_*.py`)
 * **Discovery Command**: `./venv/bin/python3 -m unittest discover -s tests -p "test_*.py" -b`
-* **Coverage**: **46 test modules** (`605` unit/integration assertions, including Node.js functional verification of [`trading_system/dashboard/assets/workbench.js`](trading_system/dashboard/assets/workbench.js) and static GitHub Pages publishing tests).
+* **Coverage**: **46 test modules** (`614` unit/integration tests, including Node.js functional verification of [`trading_system/dashboard/assets/workbench.js`](trading_system/dashboard/assets/workbench.js) and Cloudflare Tunnel workflow tests).
 
 ### Opaque-Box E2E Suite (`tests/e2e/`)
 * **Tier 1 (Feature Coverage - Happy Path)**: **90 tests**

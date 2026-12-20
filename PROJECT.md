@@ -5,12 +5,12 @@
 The Trading 212 algorithmic system is an autonomous quantitative trading engine for spot 3x (and optional 5x) leveraged Exchange-Traded Products (ETPs):
 
 - **Data & Indicators Layer** (`trading_system/data/`): `trading212_client.py`, `leveraged_universe.py`, `candle_db.py`, `multi_provider.py`. Dual-horizon OHLCV ingestion (`1y` daily + `5d` `5m` intraday), thread-safe `MultiProviderRouter` waterfalls (`FMP`, `Tiingo`, `Polygon.io`, `Alpha Vantage` + keyless `Yahoo Chart`, `Stooq CSV`, `yfinance`), SQLite WAL delta caching (`data/candles.db`), `Europe/London` DST-aware market session checks, and `CURATED_3X_PAIRS` (`120` curated pairs, `8` with optional `5x` leverage).
-- **Machine Learning & Strategy Layer** (`trading_system/ml/`, `trading_system/strategies/`): `BaseStrategy` Protocol (`base.py`) and `@StrategyRegistry.register` (`registry.py`). Default active strategy is **`ml_alpha`** (`ml_alpha.py`, `14`-feature zero-lookahead LightGBM -> ONNX opset 12 classifier `models/ml_alpha_v1.onnx` with volatility-drag cutoff and triple-barrier training in `labeling.py`), alongside **`vwap`** (`vwap.py`). Legacy **`directional_trend`** (`directional_trend.py`) remains registered for backtest comparison only and is excluded from `CONFIG_SCHEMA["ACTIVE_STRATEGY"]`.
+- **Strategy Layer** (`trading_system/ml/`, `trading_system/strategies/`): `BaseStrategy` Protocol (`base.py`) and `@StrategyRegistry.register` (`registry.py`). Default active strategy is **`pullback`** (`pullback.py`, long-only 1x daily uptrend pullback: `Close > SMA(150)`, Wilder `RSI(2) <= 15`, `Close > SMA(5)` or 10-session time exit, wide 7-9% catastrophe stop, 16-asset `CORE_1X_UNIVERSE`), alongside **`ml_alpha`** (`ml_alpha.py`, `14`-feature LightGBM -> ONNX opset 12 classifier `models/ml_alpha_v1.onnx`) and **`vwap`** (`vwap.py`). Legacy **`directional_trend`** (`directional_trend.py`) remains registered for backtest comparison only.
 - **Screener Layer** (`trading_system/screener/`): `laya_screener.py` (`LayaScreener`, `TechnicalFallbackScreener`) orchestrates parallel screening across active exchange sessions and emits structured Decision Funnel attribution with parameter deep links.
 - **Risk & Diagnostics Layer** (`trading_system/agents/`): `risk_manager.py` enforces volatility sizing (`1.5%` capital risk / ATR stop), GBX/100 currency normalization, 20% equity cap, portfolio beta heat `<= 6.0`, and safety gates; `strategy_improvement_agent.py` provides standalone `trades.jsonl` bottleneck auditing (disabled in live orchestrator runtime); `technical_agent.py` is a legacy stub (earlier `debate_engine.py` and `fundamental_agent.py` modules were removed).
 - **Execution & Position Monitoring Layer** (`trading_system/orchestrator.py`, `trading_system/execution/position_monitor.py`): Pre-flight order queue reconciliation (stale order purge `> 300s`, duplicate suppression), 15-minute opening auction buffer, real-time spread (`< 1.50%`) and overnight drift (`< 1.50%`) gates, native Trading 212 GTC server stops (`POST /equity/orders/stop`), 100% Pure Trailing Stop Loss (`+1.5%` Breakeven, `+3.0%` Cushion `+1.5%`, Chandelier `TSL_ATR_MULTIPLIER = 1.8`, Session-Day Decay `2.20 - 0.35*(session-1)` floor `1.15`, Runner `2.00`), and `16:20 Europe/London` asymmetric evacuation.
 - **Backtesting & Diagnostics Layer** (`trading_system/backtest/engine.py`, `scripts/diagnose_strategy.py`): Multi-strategy historical simulator (`ml_alpha`, `vwap`, `directional_trend`, `both`, `all`) and friction-adjusted (`45.0` bps default) exit/choke diagnostics CLI & GitHub Actions workflow.
-- **Control Plane, Cloud Runner & GitHub Pages Layer** (`trading_system/dashboard/`, `trading_system/config_bus.py`, `scripts/publish_gh_pages.py`, `cloudflare-cron/`, `.github/workflows/market_runner.yml`): Local authenticated Web Workbench (SSE `/stream`, dynamic `ConfigBus` epochs and presets, fail-closed bearer token), Cloudflare Worker Cron dispatching morning (`07:55`) and afternoon (`12:25` `Europe/London`) split workflows, automatic read-only GitHub Pages snapshot publishing to `origin/gh-pages` (`https://shahpratik1.github.io/leveraged-etp-engine/`), and Raspberry Pi 5 `systemd` deployment (`scripts/deploy_to_pi.sh`).
+- **Control Plane, Cloud Runner & Tunnel Layer** (`trading_system/dashboard/`, `trading_system/config_bus.py`, `cloudflare-cron/`, `.github/workflows/market_runner.yml`): Authenticated Web Workbench (SSE `/stream`, dynamic `ConfigBus` epochs and presets, fail-closed bearer token), Cloudflare Worker Cron dispatching morning (`07:55`) and afternoon (`12:25` `Europe/London`) split workflows, 3-tier HTTPS live dashboard ingress (Cloudflare Named Tunnel -> Cloudflare Quick Tunnel `*.trycloudflare.com` HTTP/2 -> `localhost.run` SSH fallback) publishing URLs to Workflow Run Summary and Telegram/Discord alerts, and Raspberry Pi 5 `systemd` deployment (`scripts/deploy_to_pi.sh`).
 
 ---
 
@@ -30,9 +30,10 @@ The Trading 212 algorithmic system is an autonomous quantitative trading engine 
 | 10 | Multi-Provider Waterfall | Rate-limited failover across FMP, Tiingo, Polygon, Alpha Vantage, Yahoo, Stooq | M6 | `multi_provider.py` |
 | 11 | Dynamic `ConfigBus` & Workbench | Epoch snapshots, `balanced`/`conservative`/`momentum_strict` presets, SSE `/stream`, fail-closed auth | M6 | `config_bus.py`, `dashboard/` |
 | 12 | `vwap` & Strategy Diagnostics CLI | Intraday session VWAP strategy (`vwap.py`) + 45 bps friction & choke audit (`diagnose_strategy.py`) | M7 | `strategy_diagnostics.yml` |
-| 13 | `ml_alpha` 5m ONNX Default Engine | 14-feature LightGBM + ONNX opset 12 pipeline fed by `5m` bars (`ACTIVE_STRATEGY="ml_alpha"`) | M7 | `trading_system/ml/`, `scripts/train_ml_alpha.py` |
+| 13 | `ml_alpha` 5m ONNX Engine | 14-feature LightGBM + ONNX opset 12 pipeline fed by `5m` bars (`--strategy ml_alpha`) | M7 | `trading_system/ml/`, `scripts/train_ml_alpha.py` |
 | 14 | `Europe/London` DST Cloud Cron | Cloudflare Worker cron (`07:55` & `12:25 Europe/London`) + split GitHub Actions sessions | M8 | `cloudflare-cron/`, `market_runner.yml` |
-| 15 | Automated Read-Only GitHub Pages | Replace Cloudflare/localhost tunnels with sanitized `gh-pages` publishing every ~6m & session close | M8 | `scripts/publish_gh_pages.py`, `workbench.js` |
+| 15 | 3-Tier Cloudflare Tunnel Ingress | Named Tunnel -> Quick Tunnel (`*.trycloudflare.com` HTTP/2) -> `localhost.run` fallback with Run Summary & Telegram/Discord alerts | M8 | `.github/workflows/market_runner.yml`, `auth.py` |
+| 16 | 1x Daily Uptrend Pullback Default | Default `ACTIVE_STRATEGY="pullback"`, `CORE_1X_UNIVERSE`, `data/daily_cb_state.json`, `--interval 15 --monitor-interval 60` | M9 | `pullback.py`, `market_runner.yml` |
 
 ---
 
@@ -44,7 +45,8 @@ The Trading 212 algorithmic system is an autonomous quantitative trading engine 
 | M5 | Pluggable Strategy Engine & Pre-Flight Order Governance | `BaseStrategy` / `StrategyRegistry`, `DirectionalTrendStrategy`, Dual-Track Bear Shield, order reconciliation | COMPLETED |
 | M6 | Multi-Provider Waterfall, `ConfigBus` & Web Workbench | `MultiProviderRouter`, SQLite WAL `CandleDatabase`, `ConfigBus` epochs, authenticated Workbench UI | COMPLETED |
 | M7 | 5m Intraday Pipeline, `ml_alpha` ONNX Default & Diagnostics | Retired `debate_engine`/`fundamental_agent` stubs & `directional_trend` default; shipped `ml_alpha` 5m ONNX + `diagnose_strategy.py` | COMPLETED |
-| M8 | `Europe/London` DST Sessions, Cloudflare Cron & GitHub Pages | Replaced ephemeral tunnels with `gh-pages` static publishing (`scripts/publish_gh_pages.py`), aligned split sessions to GMT/BST | COMPLETED |
+| M8 | `Europe/London` DST Sessions & Cloudflare Tunnel | Aligned split sessions to GMT/BST with Cloudflare Worker cron dispatch and 3-tier HTTPS Cloudflare Tunnel dashboard access | COMPLETED |
+| M9 | 1x Daily Uptrend Pullback Default | Switched default `ACTIVE_STRATEGY` to `pullback`, added `CORE_1X_UNIVERSE`, `data/daily_cb_state.json` persistence, and removed GitHub Pages completely | COMPLETED |
 
 ---
 
@@ -68,9 +70,9 @@ The Trading 212 algorithmic system is an autonomous quantitative trading engine 
 - Progressive ratchets: `+1.5%` gain -> Breakeven lock (`TSL_HYSTERESIS_ATR_MULT = 0.5`), `+3.0%` gain -> `+1.5%` Profit Cushion + Tenured Runner immunity (`TSL_DECAY_RUNNER_MULT = 2.00`), ATR Chandelier trail (`TSL_ATR_MULTIPLIER = 1.8`), Session-Day Decay (`2.20 - 0.35*(session-1)`, floor `1.15`), Day 4+ stagnancy exit (`< +1.5%`).
 - Asymmetric close cutoff: `SESSION_CLOSE_CUTOFF_UTC = "16:20"` / `16:20 Europe/London` flattens intraday shorts and non-breakeven longs while allowing breakeven-protected longs to hold overnight.
 
-### 5. Static GitHub Pages Telemetry Snapshot (`gh-pages`)
-- `export_static_github_pages_site(output_dir)` forces `controller_attached = False`, `static_host = True`, `broker_status.runner_status = "GITHUB PAGES (READ-ONLY)"`, sanitizes sensitive keys, and writes `index.html`, `data.json`, `.nojekyll`.
-- Live page polls `./data.json` every 60s without opening `/stream` or exposing write controls.
+### 5. Live Dashboard Cloudflare Tunnel Ingress
+- `.github/workflows/market_runner.yml` prepares a fail-closed bearer token (`DASHBOARD_AUTH_TOKEN` -> `PANIC_FLATTEN_TOKEN` -> ephemeral `data/.dashboard_token`), binds the embedded server to `0.0.0.0:8080`, and provisions HTTPS access via Named Cloudflare Tunnel -> Quick Tunnel (`cloudflared --protocol http2` `*.trycloudflare.com`) -> `localhost.run` SSH fallback (`DASHBOARD_ALLOWED_HOSTS` set dynamically).
+- Public repository guard prints session tokens only to Telegram alerts (never in public workflow Run Summaries).
 
 ---
 
@@ -78,7 +80,7 @@ The Trading 212 algorithmic system is an autonomous quantitative trading engine 
 
 - `trading_system/data/`: `multi_provider.py`, `trading212_client.py`, `leveraged_universe.py` (120 curated pairs), `candle_db.py` (SQLite WAL).
 - `trading_system/ml/`: `features.py` (14 features + schema hash), `labeling.py` (triple-barrier + purged walk-forward splits), `onnx_runner.py`.
-- `trading_system/strategies/`: `base.py`, `registry.py`, `ml_alpha.py` (default), `vwap.py`, `directional_trend.py` (legacy backtest only).
+- `trading_system/strategies/`: `base.py`, `registry.py`, `pullback.py` (default), `ml_alpha.py`, `vwap.py`, `directional_trend.py` (legacy backtest only).
 - `trading_system/screener/`: `laya_screener.py` (`LayaScreener`, `TechnicalFallbackScreener`).
 - `trading_system/agents/`: `risk_manager.py`, `strategy_improvement_agent.py` (standalone audit), `technical_agent.py` (legacy stub).
 - `trading_system/execution/`: `position_monitor.py` (Pure TSL, session decay, asymmetric close, broker GTC stop sync).
@@ -86,6 +88,6 @@ The Trading 212 algorithmic system is an autonomous quantitative trading engine 
 - `trading_system/config.py`, `config_schema.py`, `config_bus.py`: 79 schema-validated settings, epoch snapshots, 3 built-in profiles (`balanced`, `conservative`, `momentum_strict`).
 - `trading_system/dashboard/`: `server.py`, `auth.py`, `assets/workbench.js`, `assets/styles.css`.
 - `trading_system/orchestrator.py`: 5-step execution loop, pre-flight reconciliation, `5m` + `1d` ingestion, read-model streaming.
-- `scripts/`: `publish_gh_pages.py`, `diagnose_strategy.py`, `train_ml_alpha.py`, `validate_t212_tickers.py`, `deploy_to_pi.sh`, `fetch_live_state.sh`, `setup_pi.sh`, `trading-bot.service`, `backtest.py`.
+- `scripts/`: `diagnose_strategy.py`, `train_ml_alpha.py`, `validate_t212_tickers.py`, `deploy_to_pi.sh`, `fetch_live_state.sh`, `setup_pi.sh`, `trading-bot.service`, `backtest.py`.
 - `cloudflare-cron/` & `.github/`: `cloudflare-cron/src/index.js`, `wrangler.json` (root & nested), `.github/workflows/market_runner.yml`, `.github/workflows/strategy_diagnostics.yml`, `.github/dependabot.yml`.
-- `tests/`: 46 unit/integration modules (`tests/test_*.py`, `605` tests including Node workbench DOM suite) + `tests/e2e/` (`201` opaque-box tests).
+- `tests/`: 46 unit/integration modules (`tests/test_*.py`, `614` tests including Node workbench DOM suite) + `tests/e2e/` (`201` opaque-box tests).

@@ -5,7 +5,7 @@
 Verification across the Trading 212 Leveraged Quantitative Engine spans two complementary layers:
 
 1. **Unit & Integration Test Suite (`tests/test_*.py`)**:
-   - **46 test modules** validating every strategy (`ml_alpha`, `vwap`, `directional_trend`), `5m` candle caching & delta SQLite persistence, `MultiProviderRouter` sliding-window rate limits, `RiskManager` safety gates, `ConfigBus` epochs & 79 schema rules, `PositionMonitor` Pure TSL & session decay, `Europe/London` DST session splitting, `scripts/publish_gh_pages.py`, `scripts/diagnose_strategy.py`, dashboard bearer/Host auth, and the **Node.js functional DOM harness** (`tests/test_workbench_assets.py`).
+   - **46 test modules** (`614` tests) validating every strategy (`pullback`, `ml_alpha`, `vwap`, `directional_trend`), `5m` candle caching & delta SQLite persistence, `MultiProviderRouter` sliding-window rate limits, `RiskManager` safety gates, `ConfigBus` epochs & schema rules, `PositionMonitor` Pure TSL & session decay, `Europe/London` DST session splitting, Cloudflare Tunnel workflow wiring, `scripts/diagnose_strategy.py`, dashboard bearer/Host auth, and the **Node.js functional DOM harness** (`tests/test_workbench_assets.py`).
 2. **Opaque-Box E2E Test Suite (`tests/e2e/`)**:
    - **Hermetic & Offline Safe**: Zero live broker calls or external API dependencies; deterministic synthetic & mock contracts validate end-to-end financial invariants (`GBX / 100 -> EUR`, 20% position cap, Pure TSL ratchets, multi-regime backtesting).
    - **Tiered Structure (201 E2E Tests)**:
@@ -20,7 +20,7 @@ Verification across the Trading 212 Leveraged Quantitative Engine spans two comp
 
 ```
 tests/
-├── test_*.py                          # 46 unit & integration suites (strategy, ML, TSL, CI, Pages, Auth, Node DOM)
+├── test_*.py                          # 46 unit & integration suites (strategy, ML, TSL, CI, Tunnel, Auth, Node DOM)
 └── e2e/
     ├── __init__.py
     ├── runner.py                      # Opaque-box 4-tier E2E runner
@@ -64,7 +64,7 @@ run_e2e_tests.sh                       # Project-root E2E execution wrapper
 | **Strategies & 5m ML Pipeline** | `test_ml_alpha.py`, `test_5m_strategy_pipeline.py`, `test_vwap_strategy.py`, `test_directional_trend_strategy.py`, `test_strategy_registry.py`, `test_strategies_base.py` | 14 features, ONNX inference/hash checks, triple-barrier labeling, `5m` DB fast-path, Dual-Track Bear Shield, `vwap` gates |
 | **Data & Universe** | `test_5x_leveraged_universe.py`, `test_worldwide_thematic_expansion.py`, `test_multi_provider.py`, `test_candle_db.py`, `test_currency_penny_display.py`, `test_trading212_telemetry.py` | 120 `CURATED_3X_PAIRS`, 8 optional 5x pairs, GBX/100 normalization, `MultiProviderRouter` cooldowns, SQLite WAL delta cache, `Europe/London` sessions |
 | **Risk, Execution & TSL** | `test_live_execution_safeguards.py`, `test_pure_tsl_monitor.py`, `test_milestone_tsl_hysteresis.py`, `test_session_decay_tsl.py`, `test_asymmetric_session.py`, `test_overnight_loss_prevention.py`, `test_order_reconciliation.py`, `test_spread_and_churn_safeguards.py` | Circuit breaker, 15m open buffer, spread/drift gates, native broker GTC stops, BE/Cushion/Decay/Zero-Alpha evacuation, stale order cancel |
-| **Control Plane & GitHub Pages** | `test_config_bus.py`, `test_control_gateway_api.py`, `test_dashboard_auth.py`, `test_dashboard_sse.py`, `test_embedded_dashboard.py`, `test_workbench_assets.py`, `test_orchestrator_control_plane.py` | 79 schema keys, CAS epochs, bearer auth, CSP headers, SSE streams, Node.js workbench DOM & static GitHub Pages mode |
-| **CI Workflows & Diagnostics** | `test_default_strategy_and_runner_workflow.py`, `test_diagnose_strategy.py`, `test_backtest_engine.py`, `test_strategy_improvement_agent.py` | `ml_alpha` default, `Europe/London` DST split duration math, Cloudflare Cron Worker DST check, `publish_gh_pages.py`, 45 bps friction audits |
+| **Control Plane & Auth** | `test_config_bus.py`, `test_control_gateway_api.py`, `test_dashboard_auth.py`, `test_dashboard_sse.py`, `test_embedded_dashboard.py`, `test_workbench_assets.py`, `test_orchestrator_control_plane.py` | Schema keys, CAS epochs, bearer auth, CSP headers, `*.trycloudflare.com` Host validation, SSE streams, Node.js workbench DOM |
+| **CI Workflows & Diagnostics** | `test_default_strategy_and_runner_workflow.py`, `test_diagnose_strategy.py`, `test_backtest_engine.py`, `test_strategy_improvement_agent.py`, `test_pullback_system.py` | `pullback` default, `Europe/London` DST split duration math, Cloudflare Cron Worker DST check, Cloudflare Tunnel workflow wiring, 45 bps friction audits |
 
 *(Note: Running `test_get_5m_candles_caches_and_preserves_dates` in `test_5m_strategy_pipeline.py` uses real wall-clock timestamps rounded down to 5-minute intervals against a `< 4 minute` DB fast-path threshold, which can hit the boundary if invoked during minute `:04` / `:09` / `:14` etc. of an hour.)*

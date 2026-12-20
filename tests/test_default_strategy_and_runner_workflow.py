@@ -146,8 +146,7 @@ class TestMarketRunnerWorkflowFixes(unittest.TestCase):
 
         self.assertIn("default: 'pullback'", mr_text)
         self.assertIn("inputs.strategy || 'pullback'", mr_text)
-        pub_text = (REPO_ROOT / "scripts" / "publish_gh_pages.py").read_text(encoding="utf-8")
-        self.assertIn('os.environ.get("STRATEGY_CHOICE", "pullback")', pub_text)
+        self.assertIn('os.environ.get("STRATEGY_CHOICE", "pullback")', mr_text)
         self.assertIn("cancel-in-progress: false", mr_text)
 
         self.assertIn("default: 'pullback'", sd_text)
@@ -194,7 +193,7 @@ class TestMarketRunnerWorkflowFixes(unittest.TestCase):
         for hour, minute, inp_dur, expected in cases:
             script = textwrap.dedent(f"""\
                 set -euo pipefail
-                TEST_INPUT_DURATION={inp_dur!r}
+                INPUT_DURATION={inp_dur!r}
                 date() {{
                   if [ "${{1:-}}" = "+%H" ] || ([ "${{1:-}}" = "-u" ] && [ "${{2:-}}" = "+%H" ]); then echo {hour!r};
                   elif [ "${{1:-}}" = "+%M" ] || ([ "${{1:-}}" = "-u" ] && [ "${{2:-}}" = "+%M" ]); then echo {minute!r};
@@ -329,102 +328,42 @@ class TestMarketRunnerWorkflowFixes(unittest.TestCase):
             self.assertEqual(before_sha, after_sha)
 
 
-class TestPublishGitHubPages(unittest.TestCase):
-    def test_market_runner_replaces_cloudflare_tunnel_with_github_pages(self):
+class TestCloudflareTunnelWorkflow(unittest.TestCase):
+    def test_market_runner_restores_cloudflare_tunnel_and_removes_pages(self):
         mr_text = MARKET_RUNNER_YML.read_text(encoding="utf-8")
-        for removed in ("cloudflared", "trycloudflare", "localhost.run", "CF_TUNNEL_TOKEN"):
+        for removed in ("publish_gh_pages", "gh-pages", "GITHUB_PAGES_URL", "github.io", "outputs.session_token"):
             self.assertNotIn(removed, mr_text)
-        self.assertIn("scripts/publish_gh_pages.py", mr_text)
-        self.assertIn("DASHBOARD_HOST: '127.0.0.1'", mr_text)
-        self.assertIn("--dashboard-host 127.0.0.1", mr_text)
-        self.assertIn("--interval-seconds 360", mr_text)
+        self.assertIn("::add-mask::$SESSION_TOKEN", mr_text)
+        self.assertIn("INPUT_DURATION: ${{ inputs.duration_minutes }}", mr_text)
+        for required in (
+            "cloudflared",
+            "trycloudflare.com",
+            "localhost.run",
+            "CF_TUNNEL_TOKEN",
+            "DASHBOARD_HOST: '0.0.0.0'",
+            "--dashboard-host 0.0.0.0",
+            "--interval 15",
+            "--monitor-interval 60",
+            "data/daily_cb_state.json",
+            "LIVE_DASHBOARD_PUBLIC_URL",
+        ):
+            self.assertIn(required, mr_text)
+        self.assertFalse((REPO_ROOT / "scripts" / "publish_gh_pages.py").exists())
         if importlib.util.find_spec("yaml") is not None:
             import yaml
 
             doc = yaml.safe_load(mr_text)
             self.assertIn("run-market-engine", doc["jobs"])
 
-    def test_publish_snapshot_to_branch_creates_and_updates_gh_pages(self):
-        from scripts.publish_gh_pages import (
-            collect_snapshot,
-            publish_snapshot_to_branch,
-        )
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            bare = tmp / "origin.git"
-            work = tmp / "work"
-            subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
-            subprocess.run(["git", "clone", str(bare), str(work)], check=True, capture_output=True)
-            subprocess.run(["git", "-C", str(work), "config", "user.email", "test@example.com"], check=True)
-            subprocess.run(["git", "-C", str(work), "config", "user.name", "Test User"], check=True)
-            (work / "active_trades.json").write_text('{"keep": "main_state"}\n', encoding="utf-8")
-            subprocess.run(["git", "-C", str(work), "add", "active_trades.json"], check=True)
-            subprocess.run(["git", "-C", str(work), "commit", "-m", "init main"], check=True, capture_output=True)
-            subprocess.run(["git", "-C", str(work), "push", "-u", "origin", "main"], check=True, capture_output=True)
-            main_sha_before = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
-
-            snap1 = {
-                "generated_at": "2026-12-10 09:00:00 UTC",
-                "mode": "DEMO",
-                "controller_attached": True,
-                "current_equity": 10250.5,
-                "equity_history": [{"time": "09:00:00", "equity": 10250.5}],
-                "active_signals": [],
-                "TRADING212_API_KEY": "must_be_redacted",
-            }
-            self.assertTrue(publish_snapshot_to_branch(work, snap1, branch="gh-pages", remote="origin"))
-
-            snap2 = dict(snap1, generated_at="2026-12-10 09:06:00 UTC", current_equity=10400.0)
-            self.assertTrue(publish_snapshot_to_branch(work, snap2, branch="gh-pages", remote="origin"))
-
-            # Main branch and working tree remain untouched
-            self.assertEqual(
-                subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip(),
-                main_sha_before,
-            )
-            self.assertEqual((work / "active_trades.json").read_text(encoding="utf-8"), '{"keep": "main_state"}\n')
-
-            verify_pages = tmp / "verify_pages"
-            subprocess.run(["git", "clone", "--branch", "gh-pages", str(bare), str(verify_pages)], check=True, capture_output=True)
-            self.assertTrue((verify_pages / ".nojekyll").is_file())
-            self.assertTrue((verify_pages / "index.html").is_file())
-            data_payload = json.loads((verify_pages / "data.json").read_text(encoding="utf-8"))
-            self.assertFalse(data_payload["controller_attached"])
-            self.assertTrue(data_payload["static_host"])
-            self.assertEqual(data_payload["current_equity"], 10400.0)
-            self.assertNotEqual(data_payload.get("TRADING212_API_KEY"), "must_be_redacted")
-
-            html_text = (verify_pages / "index.html").read_text(encoding="utf-8")
-            self.assertIn("isStaticSiteMode", html_text)
-            self.assertIn("10400.0", html_text)
-
-            # Verify collect_snapshot recovers embedded INITIAL_DATA when port=0
-            html_copy = tmp / "signals_dashboard.html"
-            html_copy.write_text(html_text, encoding="utf-8")
-            recovered = collect_snapshot(port=0, html_fallback=html_copy)
-            self.assertEqual(recovered["current_equity"], 10400.0)
-            self.assertEqual(len(recovered["equity_history"]), 1)
-
-            # No leftover worktree registrations remain
-            wt_list = subprocess.check_output(["git", "-C", str(work), "worktree", "list"], text=True)
-            self.assertEqual(len([line for line in wt_list.splitlines() if line.strip()]), 1)
-
-    def test_static_snapshot_uses_pullback_default_without_legacy_labels(self):
+    def test_dashboard_snapshot_uses_pullback_default_without_legacy_labels(self):
         from trading_system.config import settings
-        from trading_system.dashboard.server import (
-            _normalize_dashboard_snapshot,
-            build_static_snapshot_data,
-        )
+        from trading_system.dashboard.server import _normalize_dashboard_snapshot
 
         with patch.object(settings, "ACTIVE_STRATEGY", "pullback"):
-            normalized = _normalize_dashboard_snapshot({"active_signals": [], "config": {}})
-            snap = build_static_snapshot_data(normalized)
+            snap = _normalize_dashboard_snapshot({"active_signals": [], "config": {}})
         exec_mode = str((snap.get("broker_status") or {}).get("execution_mode") or "")
         self.assertNotIn("S3 Dual-Core", exec_mode)
         self.assertIn("pullback", exec_mode)
-        self.assertTrue(snap.get("static_host"))
-        self.assertFalse(snap.get("controller_attached"))
 
     def test_public_repo_files_contain_no_internal_identifiers(self):
         import re
@@ -459,9 +398,7 @@ class TestPublishGitHubPages(unittest.TestCase):
             )
         for path in check_paths:
             txt = path.read_text(encoding="utf-8", errors="ignore")
-            cleaned = txt.replace("shahpratik1/leveraged-etp-engine", "").replace(
-                "shahpratik1.github.io/leveraged-etp-engine", ""
-            )
+            cleaned = txt.replace("shahpratik1/leveraged-etp-engine", "")
             self.assertIsNone(
                 pat.search(cleaned),
                 f"Internal identifier matched in {path.relative_to(REPO_ROOT)}",

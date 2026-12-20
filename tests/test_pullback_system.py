@@ -440,26 +440,26 @@ class TestPullbackSystem(unittest.TestCase):
                     mock_dt.side_effect = lambda *a, **kw: datetime(*a, **kw)
                     ok = orch.execute_trade(card, config_snapshot=bus.active_snapshot())
 
-                self.assertFalse(ok)
-                fake_t212.place_market_order.assert_not_called()
-                cb_file = tmp / "daily_cb_state.json"
-                self.assertTrue(cb_file.exists())
-                payload = json.loads(cb_file.read_text(encoding="utf-8"))
-                self.assertEqual(payload["session_start_equity"], 5000.0)
+                    self.assertFalse(ok)
+                    fake_t212.place_market_order.assert_not_called()
+                    cb_file = tmp / "daily_cb_state.json"
+                    self.assertTrue(cb_file.exists())
+                    payload = json.loads(cb_file.read_text(encoding="utf-8"))
+                    self.assertEqual(payload["session_start_equity"], 5000.0)
 
-                # Restarted Orchestrator on the same UTC day restores session_start_equity from disk
-                orch2 = Orchestrator(
-                    dry_run=False,
-                    enable_dashboard=False,
-                    notifier=Notifier(enable_desktop=False),
-                    t212_client=fake_t212,
-                    config_bus=ConfigBus(data_dir=tmp, ignore_process_env=True),
-                    data_dir=tmp,
-                )
-                try:
-                    self.assertEqual(orch2.session_start_equity, 5000.0)
-                finally:
-                    orch2.shutdown()
+                    # Restarted Orchestrator on the same UTC day restores session_start_equity from disk
+                    orch2 = Orchestrator(
+                        dry_run=False,
+                        enable_dashboard=False,
+                        notifier=Notifier(enable_desktop=False),
+                        t212_client=fake_t212,
+                        config_bus=ConfigBus(data_dir=tmp, ignore_process_env=True),
+                        data_dir=tmp,
+                    )
+                    try:
+                        self.assertEqual(orch2.session_start_equity, 5000.0)
+                    finally:
+                        orch2.shutdown()
             finally:
                 orch.shutdown()
 

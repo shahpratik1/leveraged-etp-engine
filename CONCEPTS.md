@@ -70,6 +70,6 @@ Each scan cycle pins an immutable generation snapshot (`config_epoch_id` in `Con
 A serverless edge dispatcher (`cloudflare-cron/src/index.js`) triggered at UTC candidate minutes (`55 6,7 * * MON-FRI` and `25 11,12 * * MON-FRI`) that filters strictly on `Europe/London` wall-clock (`07:55` and `12:25`) to launch morning (`07:50-12:20`) and afternoon (`12:20-16:35`) `market_runner.yml` sessions safely under GitHub Actions' 360-minute limit.
 *Avoid: Unreliable GitHub `schedule:` triggers, fixed non-DST UTC crons*
 
-### Static GitHub Pages Monitor (`gh-pages`)
-An ephemeral-tunnel-free live monitoring topology where `scripts/publish_gh_pages.py` exports sanitized read-only `index.html`, `data.json`, and `.nojekyll` snapshots to `origin/gh-pages` every ~6 minutes and at session close (`https://shahpratik1.github.io/leveraged-etp-engine/`), while the CI runner's interactive HTTP server stays bound strictly to `127.0.0.1:8080`.
-*Avoid: Cloudflare Quick Tunnels (`trycloudflare.com`), localhost.run SSH tunnels*
+### Cloudflare Tunnel Live Dashboard Ingress
+A 3-tier ingress pipeline in `.github/workflows/market_runner.yml` exposing the live interactive Control Workbench (`0.0.0.0:8080`) over HTTPS: (1) persistent Named Cloudflare Tunnel (`CLOUDFLARE_TUNNEL_TOKEN` + `CLOUDFLARE_TUNNEL_URL`), (2) ephemeral Cloudflare Quick Tunnel (`cloudflared tunnel --protocol http2` -> `https://*.trycloudflare.com`), and (3) automatic `localhost.run` SSH HTTPS fallback (`https://*.lhr.life`), while keeping mutating controls locked behind fail-closed bearer token authentication.
+*Avoid: Unauthenticated public control endpoints, static `gh-pages` branch polling*

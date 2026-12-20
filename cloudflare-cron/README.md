@@ -7,7 +7,7 @@ This lightweight, free serverless Cloudflare Worker replaces GitHub Actions' bui
   * **Winter (GMT)**: fires at `07:55 UTC` and `12:25 UTC`
   * **Summer (BST)**: fires at `06:55 UTC` and `11:25 UTC`
 * **Split-Session Alignment**: Dispatches [`.github/workflows/market_runner.yml`](../.github/workflows/market_runner.yml) on `ref: "main"` via GitHub's `workflow_dispatch` API, cleanly splitting LSE hours into morning (`~07:55-12:20 Europe/London`) and afternoon (`12:25-16:35 Europe/London`) runs well inside GitHub's 360-minute job timeout.
-* **Automated GitHub Pages Refresh**: Each dispatched GitHub Actions run keeps its internal Workbench server on `127.0.0.1:8080` and periodically publishes sanitized snapshots to `origin/gh-pages` via [`scripts/publish_gh_pages.py`](../scripts/publish_gh_pages.py). *(Note: Cloudflare is used **only** for cron dispatch here — `cloudflared` Quick Tunnels are no longer used.)*
+* **Live Cloudflare Tunnel Dashboard**: Each dispatched GitHub Actions run binds its interactive Workbench server to `0.0.0.0:8080` and automatically provisions an HTTPS link via Cloudflare Named Tunnel (if secrets are configured), Cloudflare Quick Tunnel (`cloudflared --protocol http2` -> `https://*.trycloudflare.com`), or `localhost.run` SSH fallback (`https://*.lhr.life`). The link is posted to the Workflow Run Summary, Telegram, and Discord.
 * **Manual HTTP Endpoint**: Visiting `<worker-url>/trigger` triggers `market_runner.yml` immediately; any other path returns a `200 text/plain` schedule & health status.
 
 ---

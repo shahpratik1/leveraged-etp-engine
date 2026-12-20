@@ -1,25 +1,27 @@
 # Quantitative 3x & 5x Leveraged Trading Engine
 
-[![Unit Tests: 605 Passing](https://img.shields.io/badge/Unit_Tests-605%20Passing-emerald?style=for-the-badge&logo=pytest)](https://github.com/shahpratik1/leveraged-etp-engine)
+[![Unit Tests: 614 Passing](https://img.shields.io/badge/Unit_Tests-614%20Passing-emerald?style=for-the-badge&logo=pytest)](https://github.com/shahpratik1/leveraged-etp-engine)
 [![E2E Tests: 201/201 Passing](https://img.shields.io/badge/E2E_Tests-201%2F201%20Passing-emerald?style=for-the-badge)](TEST_READY.md)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue?style=for-the-badge&logo=python)](https://python.org)
 [![Broker: Trading 212](https://img.shields.io/badge/Broker-Trading%20212%20Spot%20ETPs-indigo?style=for-the-badge)](https://trading212.com)
-[![Strategy: ML Alpha 5m ONNX](https://img.shields.io/badge/Strategy-ML%20Alpha%205m%20%7C%20VWAP-teal?style=for-the-badge)](docs/strategy-ml-alpha.md)
-[![Execution: 100% Pure TSL](https://img.shields.io/badge/Execution-Native%20GTC%20Stop%20%2B%20TSL-green?style=for-the-badge)](docs/PROFITABILITY_AND_STRATEGY_GUIDE.md)
-[![Live Monitor: GitHub Pages](https://img.shields.io/badge/Live_Monitor-GitHub%20Pages-0969da?style=for-the-badge&logo=github)](https://shahpratik1.github.io/leveraged-etp-engine/)
+[![Strategy: Pullback 1x | ML Alpha | VWAP](https://img.shields.io/badge/Strategy-Pullback%20%7C%20ML%20Alpha%20%7C%20VWAP-teal?style=for-the-badge)](docs/strategy-ml-alpha.md)
+[![Execution: Native Broker GTC Stop](https://img.shields.io/badge/Execution-Native%20GTC%20Stop%20%2B%20TSL-green?style=for-the-badge)](docs/PROFITABILITY_AND_STRATEGY_GUIDE.md)
+[![Live Monitor: Cloudflare Tunnel](https://img.shields.io/badge/Live_Monitor-Cloudflare%20Tunnel-F38020?style=for-the-badge&logo=cloudflare)](.github/workflows/market_runner.yml)
 
-An institutional quantitative algorithmic trading engine engineered for **3x and optional 5x leveraged Exchange-Traded Products (ETPs)** on **Trading 212 Invest (Spot)**.
+An institutional quantitative algorithmic trading engine engineered for **Trading 212 Invest (Spot)** — defaulting to a long-only **1x daily uptrend `pullback` strategy** (`Close > SMA(150)`, Wilder `RSI(2) <= 15`, `Close > SMA(5)` or 10-session time exit, wide 7-9% catastrophe stop, 16-asset `CORE_1X_UNIVERSE`), with selectable **`ml_alpha`** (5-minute LightGBM/ONNX) and **`vwap`** strategies for 3x/5x leveraged ETPs.
 
-Operates a deterministic **5-step quantitative pipeline** powered by a **`ml_alpha` LightGBM/ONNX 5-minute intraday classifier** (with `vwap` session trend fallback), mathematical volatility-decay containment, native broker-side GTC stops, progressive trailing-stop ratchets (`PURE_TSL_MODE`), multi-provider waterfall market data, automated **Cloudflare Worker Cron -> GitHub Actions split sessions** (`Europe/London` DST-aware), and a live **read-only GitHub Pages Monitor** at **[shahpratik1.github.io/leveraged-etp-engine](https://shahpratik1.github.io/leveraged-etp-engine/)**.
+Operates a deterministic **5-step quantitative pipeline** with automated **Cloudflare Worker Cron -> GitHub Actions split sessions** (`Europe/London` DST-aware) and an authenticated **live Web Control Workbench** exposed securely over **Cloudflare Tunnel** (`https://*.trycloudflare.com` HTTP/2, optional Named Tunnel, or `localhost.run` SSH fallback) generated automatically by each workflow run.
 
 ---
 
-## Live Telemetry Monitor (GitHub Pages)
+## Live Control Workbench (Cloudflare Tunnel)
 
-* **Public Read-Only Dashboard**: **[https://shahpratik1.github.io/leveraged-etp-engine/](https://shahpratik1.github.io/leveraged-etp-engine/)**
-* Hosted automatically on the `gh-pages` branch (`index.html`, `data.json`, `.nojekyll`) via [`scripts/publish_gh_pages.py`](scripts/publish_gh_pages.py).
-* While [`.github/workflows/market_runner.yml`](.github/workflows/market_runner.yml) runs on GitHub Actions, the runner binds the embedded workbench server to `127.0.0.1:8080` and publishes sanitized telemetry snapshots to `gh-pages` every **360 seconds** (~6 minutes) plus at session close.
-* In GitHub Pages mode (`isStaticSiteMode()`), `workbench.js` disables `EventSource` and write actions and polls `./data.json` every **60 seconds**. Local/Pi operators still retain the full authenticated interactive Control Workbench (`http://localhost:8888` by default, or `:8080` under `scripts/trading-bot.service`) with SSE `/stream`.
+* **Dynamic HTTPS Link**: Generated automatically inside [`.github/workflows/market_runner.yml`](.github/workflows/market_runner.yml) at the start of every session and posted to the **GitHub Actions Run Summary**, **Telegram**, and **Discord**.
+* **3-Tier Tunnel Reliability**:
+  1. **Tier 1 — Named Cloudflare Tunnel (Persistent URL)**: Set `CLOUDFLARE_TUNNEL_TOKEN` and `CLOUDFLARE_TUNNEL_URL` secrets for a stable custom hostname.
+  2. **Tier 2 — Cloudflare Quick Tunnel (HTTP/2)**: Runs `cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:8080` to emit a fresh `https://*.trycloudflare.com` URL without Azure QUIC UDP stalls.
+  3. **Tier 3 — `localhost.run` SSH Fallback**: Falls back to `https://*.lhr.life` if Quick Tunnel creation is rate-limited.
+* **Fail-Closed Control Plane**: The workbench streams live updates over SSE (`/stream`), stays read-only until unlocked with your bearer token (`DASHBOARD_AUTH_TOKEN`, `PANIC_FLATTEN_TOKEN`, or session token sent via Telegram), and sets `DASHBOARD_ALLOWED_HOSTS` strictly to the active tunnel host (with `*.trycloudflare.com` allowed natively in `trading_system/dashboard/auth.py`).
 
 ---
 
@@ -46,9 +48,9 @@ flowchart TD
         D1 & I1 --> CDB[("SQLite WAL CandleDatabase\ndata/candles.db (Delta Sync)")]
     end
 
-    subgraph S3["3. Pluggable Strategy Screen (ACTIVE_STRATEGY = 'ml_alpha')"]
-        CDB --> STRAT["LayaScreener / TechnicalFallbackScreener\nACTIVE_STRATEGY: ml_alpha (default) or vwap"]
-        STRAT --> MLGATE{"ML Alpha (14 Features ONNX)\nvol_drag <= 0.05 & p >= 0.58 & edge >= 0.15?"}
+    subgraph S3["3. Pluggable Strategy Screen (ACTIVE_STRATEGY = 'pullback')"]
+        CDB --> STRAT["LayaScreener / TechnicalFallbackScreener\nACTIVE_STRATEGY: pullback (default), ml_alpha, or vwap"]
+        STRAT --> MLGATE{"Pullback (SMA150 + RSI2 <= 15)\nor ML Alpha / VWAP Gates?"}
         MLGATE -->|No / Single-Equity Short| CASH["Cash Defense\nAvoid Volatility Decay"]
         MLGATE -->|Actionable Signal| S4["4. Risk Sizing & Safety Gates"]
     end
@@ -70,10 +72,10 @@ flowchart TD
         MON -->|"16:20 Europe/London"| ASYM["Asymmetric Session Evacuation\nFlatten Shorts & Non-BE / Day-4 Stagnant Longs"]
     end
 
-    subgraph TELEMETRY["Control Workbench & GitHub Pages Sync"]
-        MON --> LOGS["active_trades.json, trades.jsonl & notifications.jsonl"]
-        MON --> DASH["Local HTTP Workbench (:8080 CI / :8888 default)\nSSE /stream & ConfigBus Epochs"]
-        DASH -->|"scripts/publish_gh_pages.py (360s + close)"| PAGES["gh-pages Branch (index.html + data.json)\nRead-Only Monitor"]
+    subgraph TELEMETRY["Control Workbench & Cloudflare Tunnel"]
+        MON --> LOGS["active_trades.json, trades.jsonl, notifications.jsonl & data/daily_cb_state.json"]
+        MON --> DASH["HTTP Control Workbench (0.0.0.0:8080 CI / :8888 default)\nSSE /stream & ConfigBus Epochs"]
+        DASH -->|"cloudflared HTTP/2 (or localhost.run fallback)"| TUNNEL["Live HTTPS Dashboard Link\nRun Summary + Telegram / Discord"]
     end
 ```
 
@@ -118,16 +120,16 @@ flowchart TD
 
 ## Quickstart
 
-### Option A: Automated Cloud Runner + GitHub Pages *(Recommended)*
+### Option A: Automated Cloud Runner + Cloudflare Tunnel *(Recommended)*
 
 1. **Automated Scheduling (Cloudflare Worker Cron -> GitHub Actions)**:
-   * Configure repository secrets (`TRADING212_API_KEY`, `TRADING212_API_SECRET`, plus optional market-data & alert keys).
+   * Configure repository secrets (`TRADING212_API_KEY`, `TRADING212_API_SECRET`, plus optional `CLOUDFLARE_TUNNEL_TOKEN` / `CLOUDFLARE_TUNNEL_URL`, `DASHBOARD_AUTH_TOKEN`, market-data, and alert keys).
    * Deploy [`cloudflare-cron/`](cloudflare-cron/README.md) with `GITHUB_PAT`. It runs at `55 6,7 * * MON-FRI` and `25 11,12 * * MON-FRI` UTC and dispatches `market_runner.yml` strictly at **07:55** (morning split -> `12:20 Europe/London` cutoff) and **12:25** (afternoon split -> `16:35 Europe/London` close) so every job stays inside GitHub Actions' 360-minute limit (`timeout-minutes: 355`).
 2. **Manual Dispatch (`workflow_dispatch`)**:
    * Open **Actions -> [Trading 212 Market Hours Live Runner](.github/workflows/market_runner.yml) -> Run workflow**.
-   * Inputs: `strategy` (`ml_alpha` default or `vwap`), `use_live` (`false` Demo or `true` Live), `duration_minutes` (`270` auto-calculates session-capped duration in `Europe/London`).
-3. **Monitor Live Trades**:
-   * Ensure GitHub **Settings -> Pages** deploys from **`gh-pages` / `/ (root)`** and open **[https://shahpratik1.github.io/leveraged-etp-engine/](https://shahpratik1.github.io/leveraged-etp-engine/)**.
+   * Inputs: `strategy` (`pullback` default, `ml_alpha`, or `vwap`), `use_live` (`false` Demo or `true` Live), `duration_minutes` (`270` auto-calculates session-capped duration in `Europe/London`).
+3. **Open Live Workbench**:
+   * Copy the generated `https://*.trycloudflare.com` (or Named Tunnel / `*.lhr.life` fallback) link from the **Workflow Run Summary**, **Telegram**, or **Discord** alert. Unlock write actions with your `DASHBOARD_AUTH_TOKEN` or session token sent via Telegram.
 
 ---
 
@@ -143,11 +145,11 @@ python3 -m venv venv && ./venv/bin/pip install -r trading_system/requirements.tx
 cp .env.example .env
 # Edit .env with TRADING212_API_KEY, TRADING212_API_SECRET, USE_LIVE=false
 
-# 3. Paper-trade / dry-run check with default ml_alpha strategy
-./venv/bin/python3 -m trading_system.orchestrator --strategy ml_alpha --dry-run
+# 3. Paper-trade / dry-run check with default pullback strategy
+./venv/bin/python3 -m trading_system.orchestrator --strategy pullback --dry-run
 
 # 4. Run full trading engine + interactive Workbench (default port 8888, or --dashboard-port 8080)
-./venv/bin/python3 -m trading_system.orchestrator --strategy ml_alpha --interval 5 --monitor-interval 10 --dashboard-port 8080
+./venv/bin/python3 -m trading_system.orchestrator --strategy pullback --interval 15 --monitor-interval 60 --dashboard-port 8080
 ```
 
 When running locally or on a Raspberry Pi (`scripts/deploy_to_pi.sh`), open `http://localhost:8080/` and unlock mutating ConfigBus/Panic actions with the bearer token from `DASHBOARD_AUTH_TOKEN`, `PANIC_FLATTEN_TOKEN`, or the auto-generated `0600` file `data/.dashboard_token`.
@@ -185,7 +187,7 @@ Install optional offline training libraries (`lightgbm`, `scikit-learn`, `onnxml
 ./venv/bin/python3 scripts/train_ml_alpha.py --synthetic --output models/ml_alpha_v1.onnx
 ```
 
-Runtime active strategy defaults to `ACTIVE_STRATEGY=ml_alpha`. Because `ACTIVE_STRATEGY` is `reload_mode="restart_required"`, switching between `ml_alpha` and `vwap` via ConfigBus (`POST /api/config` or Simple Mode Quick Controls) stages `pending_restart_keys` until engine restart (or CLI `--strategy vwap`).
+Runtime active strategy defaults to `ACTIVE_STRATEGY=pullback`. Because `ACTIVE_STRATEGY` is `reload_mode="restart_required"`, switching between `pullback`, `ml_alpha`, and `vwap` via ConfigBus (`POST /api/config` or Simple Mode Quick Controls) stages `pending_restart_keys` until engine restart (or CLI `--strategy ml_alpha`).
 
 ---
 
@@ -197,8 +199,8 @@ TRADING212_API_KEY=your_trading212_api_key_here
 TRADING212_API_SECRET=your_trading212_api_secret_here
 USE_LIVE=false                      # 'false' for Practice/Demo; 'true' for Real Money
 
-# Strategy Selection (ml_alpha default; vwap supported)
-ACTIVE_STRATEGY=ml_alpha
+# Strategy Selection (pullback default; ml_alpha and vwap supported)
+ACTIVE_STRATEGY=pullback
 
 # Optional Multi-Provider Market Data Keys (Auto-Waterfall Failover)
 FMP_API_KEY=
@@ -243,7 +245,7 @@ The engine tracks **120 curated underlyings** across US Mega-Tech, Global Indice
 
 ## Testing & Verification
 
-The repository includes **605 unit and integration tests** (including a Node.js functional DOM harness for `workbench.js`) plus **201 opaque-box E2E tests** across 4 tiers:
+The repository includes **614 unit and integration tests** (including a Node.js functional DOM harness for `workbench.js`) plus **201 opaque-box E2E tests** across 4 tiers:
 
 ```bash
 # Complete unit & integration test suite
@@ -265,7 +267,7 @@ The repository includes **605 unit and integration tests** (including a Node.js 
 * **[Live Architecture Blueprint](docs/architecture.md)**: Full 5-step pipeline, 5m ingestion + SQLite WAL cache, risk gates, Pure TSL lifecycle, dashboard control plane, and cloud/Pi deployment topologies.
 * **[Strategy Guide: ML Alpha (5m) & VWAP](docs/strategy-ml-alpha.md)**: Detailed formulation of the default `ml_alpha` ONNX classifier, 14 features, triple-barrier labeling, `vwap` strategy, and `diagnose_strategy.py`.
 * **[Quantitative Edge & Profitability Guide](docs/PROFITABILITY_AND_STRATEGY_GUIDE.md)**: Volatility drag ($-\frac{1}{2}L^2\sigma^2$), Schmitt hysteresis TSL ratchet math, and friction-adjusted edge governance.
-* **[Operating Manual & SOP](docs/operating-manual.md)**: Trading 212 API scopes, rate limits, ConfigBus controls, GitHub Actions + Pages workflow, and Raspberry Pi operations.
+* **[Operating Manual & SOP](docs/operating-manual.md)**: Trading 212 API scopes, rate limits, ConfigBus controls, GitHub Actions + Cloudflare Tunnel workflow, and Raspberry Pi operations.
 * **[Cloudflare Worker Cron Setup](cloudflare-cron/README.md)**: `Europe/London` GMT/BST cron scheduler triggering automated morning & afternoon sessions.
 * **[Legacy Strategy Reference: Directional Trend](docs/strategy-directional-trend.md)**: Historical documentation for `directional_trend` (retired from default runtime `ACTIVE_STRATEGY`; retained for backtest comparison).
 * **[Project Inventory & Contracts](PROJECT.md)** | **[Domain Glossary](CONCEPTS.md)** | **[E2E Infrastructure](TEST_INFRA.md)** | **[E2E Readiness Report](TEST_READY.md)**

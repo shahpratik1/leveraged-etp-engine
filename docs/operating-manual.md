@@ -1,6 +1,6 @@
 # Operational Manual: Institutional Leveraged Execution & Control Plane
 
-> **Standard Operating Procedures (SOP)** for Trading 212 connectivity, multi-provider data feeds, `ml_alpha` / `vwap` execution, Pure TSL risk governance, Web Workbench operations, and Cloud (GitHub Actions + Cloudflare Cron + GitHub Pages) / Raspberry Pi deployment.
+> **Standard Operating Procedures (SOP)** for Trading 212 connectivity, multi-provider data feeds, `pullback` / `ml_alpha` / `vwap` execution, risk governance, Web Workbench operations, and Cloud (GitHub Actions + Cloudflare Cron + Cloudflare Tunnel) / Raspberry Pi deployment.
 
 ---
 
@@ -148,12 +148,14 @@ Before submitting any live order, `RiskManager` & `Orchestrator` enforce:
 * Open `http://localhost:8888/` locally (or `http://localhost:8080/` when `--dashboard-port 8080` is passed).
 * **Routes**: `/` (HTML Workbench UI), `/api/data` (`/data.json`), `/api/schema/config`, `/api/config`, SSE `/stream` (`/api/stream`, `/events` with 10s heartbeat).
 * **Authentication (Fail-Closed)**: Mutating `POST` routes (`/api/config/preview`, `/api/config`, `/api/params`, `/api/positions/*/re-epoch`, `/api/panic`, `/api/resume`) require Bearer token authentication (`DASHBOARD_AUTH_TOKEN` -> `PANIC_FLATTEN_TOKEN` -> auto-generated `0600` file `data/.dashboard_token`). Unlock from the header **Locked (Read-Only)** button or send `Authorization: Bearer <token>`.
-* **View Modes & Profiles**: Switch between **Simple Mode** (`ml_alpha`/`vwap`, Risk tiers `0.75%`/`1.5%`/`2.0%`) and **Advanced Mode** (`79` schema parameters, Decision Funnel deep links, profiles `balanced`, `conservative`, `momentum_strict`). Note changing `ACTIVE_STRATEGY` marks `pending_restart_keys` until engine restart (`reload_mode="restart_required"`).
+* **View Modes & Profiles**: Switch between **Simple Mode** (`pullback`/`ml_alpha`/`vwap`, Risk tiers `0.75%`/`1.5%`/`2.0%`) and **Advanced Mode** (`79` schema parameters, Decision Funnel deep links, profiles `balanced`, `conservative`, `momentum_strict`). Note changing `ACTIVE_STRATEGY` marks `pending_restart_keys` until engine restart (`reload_mode="restart_required"`).
 
-### 6.2 GitHub Pages Read-Only Monitor (`gh-pages`)
-* URL: **[https://shahpratik1.github.io/leveraged-etp-engine/](https://shahpratik1.github.io/leveraged-etp-engine/)**
-* GitHub repository **Settings -> Pages** must deploy from branch **`gh-pages`**, folder **`/ (root)`**.
-* While GitHub Actions runs, [`scripts/publish_gh_pages.py`](../scripts/publish_gh_pages.py) refreshes `index.html`, `data.json`, and `.nojekyll` every 360 seconds and at session close. The page auto-polls `./data.json` every 60s in strict read-only mode (no secrets or broker write actions exposed).
+### 6.2 GitHub Actions Live Cloudflare Tunnel Access
+* Every `market_runner.yml` execution installs `cloudflared`, binds the Workbench server to `0.0.0.0:8080`, and attempts 3 ingress tiers:
+  1. **Named Cloudflare Tunnel** (optional secrets `CLOUDFLARE_TUNNEL_TOKEN` + `CLOUDFLARE_TUNNEL_URL` for a fixed custom hostname).
+  2. **Cloudflare Quick Tunnel (HTTP/2)** emitting an ephemeral `https://*.trycloudflare.com` URL (`*.trycloudflare.com` is permitted in `trading_system/dashboard/auth.py`).
+  3. **`localhost.run` SSH Fallback** emitting `https://*.lhr.life` if Quick Tunnels are throttled (`DASHBOARD_ALLOWED_HOSTS` is set to the active tunnel host).
+* Open the link from the **GitHub Actions Run Summary**, **Telegram**, or **Discord** alert. On public repositories, session unlock tokens are sent only over Telegram (or configure `DASHBOARD_AUTH_TOKEN`).
 
 ---
 
@@ -162,7 +164,7 @@ Before submitting any live order, `RiskManager` & `Orchestrator` enforce:
 ### Option A: Cloudflare Worker Cron + GitHub Actions Split Sessions *(Recommended)*
 1. Configure GitHub repository secrets (`TRADING212_API_KEY`, `TRADING212_API_SECRET`, plus optional market-data and `TELEGRAM_*` / `DISCORD_WEBHOOK_URL`).
 2. Deploy [`cloudflare-cron/`](../cloudflare-cron/README.md) with `GITHUB_PAT`. It dispatches `market_runner.yml` automatically at **07:55** and **12:25 `Europe/London`** (Mon-Fri, GMT/BST aware).
-3. For manual triggers: **Actions -> Trading 212 Market Hours Live Runner -> Run workflow** (`strategy`: `ml_alpha`/`vwap`, `use_live`: `false`/`true`, `duration_minutes`: `270` auto-cuts off at `12:20` or `16:35 Europe/London`).
+3. For manual triggers: **Actions -> Trading 212 Market Hours Live Runner -> Run workflow** (`strategy`: `pullback`/`ml_alpha`/`vwap`, `use_live`: `false`/`true`, `duration_minutes`: `270` auto-cuts off at `12:20` or `16:35 Europe/London`).
 4. For cloud backtests & edge audits: **Actions -> Strategy Diagnostics & Edge Audit -> Run workflow**.
 
 ### Option B: 24/7 Raspberry Pi 5 Linux Daemon
@@ -180,11 +182,11 @@ ssh <pi-user>@<pi-host> "tail -f /home/<pi-user>/leveraged-etp-engine/trading_bo
 
 ### Option C: Local CLI Runner & Diagnostics
 ```bash
-# Dry-run paper simulation (default ml_alpha)
-./venv/bin/python3 -m trading_system.orchestrator --strategy ml_alpha --dry-run
+# Dry-run paper simulation (default pullback)
+./venv/bin/python3 -m trading_system.orchestrator --strategy pullback --dry-run
 
 # Live engine + Workbench on port 8080
-./venv/bin/python3 -m trading_system.orchestrator --strategy ml_alpha --interval 5 --monitor-interval 10 --dashboard-port 8080
+./venv/bin/python3 -m trading_system.orchestrator --strategy pullback --interval 15 --monitor-interval 60 --dashboard-port 8080
 
 # Friction-adjusted strategy audit (45 bps default)
 ./venv/bin/python3 scripts/diagnose_strategy.py --backtest-symbol QQQ --backtest-period 1y --strategy-filter ml_alpha

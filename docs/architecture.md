@@ -2,7 +2,7 @@
 
 > **Autonomous Quantitative Trading Engine & Control Plane**  
 > Engineered for European & UK-listed leveraged Exchange Traded Products (ETPs) on Trading 212 Invest (Spot).  
-> Built around a deterministic **5-step quantitative pipeline**: multi-provider dual-horizon (`1y` daily + `5d` `5m`) ingestion with SQLite WAL caching, **`ml_alpha` 5-minute LightGBM/ONNX** prediction (plus `vwap` fallback), `RiskManager` 9-gate sizing & `GBX/100` currency normalization, **100% Pure Trailing Stop Loss** native broker GTC protection, and automated **Cloudflare Cron + GitHub Actions (`gh-pages`)** / **Raspberry Pi 5** runners.
+> Built around a deterministic **5-step quantitative pipeline**: multi-provider dual-horizon (`1y` daily + `5d` `5m`) ingestion with SQLite WAL caching, **`pullback` 1x daily uptrend pullback** default (plus **`ml_alpha`** 5-minute LightGBM/ONNX and **`vwap`** alternatives), `RiskManager` safety gates & `GBX/100` currency normalization, native broker GTC protection, and automated **Cloudflare Cron + GitHub Actions + Cloudflare Tunnel** / **Raspberry Pi 5** runners.
 
 ---
 
@@ -13,15 +13,15 @@
 | **Monitored Universe** | **120 Curated Pairs** | `CURATED_3X_PAIRS`: 101 EUR, 7 GBX, 6 GBP, 6 USD (`8` pairs support optional `5x` leverage when `ENABLE_5X_LEVERAGE=true`) |
 | **Candle Horizon** | **`1y` Daily + `5d` `5m` Intraday** | Dual-horizon ingestion feeding 5-minute intraday features and daily macro structure into `compute_indicators()` |
 | **Market Data Feeds** | **Multi-Provider Waterfall** | Thread-safe sliding rate limiters (`FMP`, `Tiingo`, `Polygon.io`, `Alpha Vantage`) + keyless `Yahoo Chart`, `Stooq CSV`, `yfinance` & SQLite WAL delta cache |
-| **Active Strategies** | **`ml_alpha` (Default) & `vwap`** | `StrategyRegistry` decouples signal generation (`ml_alpha` 14-feature ONNX classifier; `vwap` session trend); `directional_trend` kept for backtest comparisons |
+| **Active Strategies** | **`pullback` (Default), `ml_alpha`, `vwap`** | `StrategyRegistry` decouples signal generation (`pullback` 1x daily RSI(2) <= 15; `ml_alpha` 14-feature ONNX classifier; `vwap` session trend); `directional_trend` kept for backtest comparisons |
 | **Risk Sizing** | **1.5% Capital Risk / ATR Stop** | `MAX_RISK_PER_TRADE=0.015`, `MAX_POSITION_PCT=0.20` equity cap, `MAX_PORTFOLIO_BETA_HEAT=6.0`, `GBX / 100 -> EUR` normalization |
 | **Execution Protection** | **Crash-Proof Native Broker GTC Stops** | Immediate server-side `POST /equity/orders/stop` covering 100% of shares; 0 competing TP limit orders (`PURE_TSL_MODE=True`) |
 | **Trailing Lifecycle** | **Progressive Ratchet + Time Decay** | `+1.5%` Breakeven lock, `+3.0%` Cushion (`+1.5%`), Chandelier `1.8x ATR`, Session Decay (`2.20 -> 1.15` floor), Runner `2.00`, Day-4 stagnancy exit |
 | **Session & DST Rules** | **`Europe/London` GMT/BST Aware** | `Trading212Client.get_market_session_info` (`08:00-16:30` London), 15m opening auction buffer, `16:20` asymmetric close evacuation |
 | **Order Hygiene** | **Pre-Flight Queue Reconciliation** | Purges stale market orders (`> 300s` or closed market) and deduplicates `in_flight_tickers` every scan cycle |
 | **Control Plane** | **`ConfigBus` & Embedded Workbench** | Multi-threaded HTTP server (`8888` default / `8080` CI & Pi), SSE `/stream`, 79 schema-validated keys, 3 profiles, fail-closed token auth |
-| **Cloud & Edge Runners** | **Cloudflare Cron + GitHub Pages + Pi** | Automated morning (`07:55`) & afternoon (`12:25` London) GitHub Actions splits publishing sanitized read-only `gh-pages` snapshots every 360s, plus 24/7 Pi 5 `systemd` daemon |
-| **Verification** | **605 Unit + 201 E2E Tests** | Full Python `unittest` suite, Node.js `workbench.js` DOM harness, and 4-tier opaque-box E2E suite |
+| **Cloud & Edge Runners** | **Cloudflare Cron + Tunnel + Pi** | Automated morning (`07:55`) & afternoon (`12:25` London) GitHub Actions splits exposing the live Workbench over 3-tier Cloudflare Tunnel HTTPS (`--interval 15 --monitor-interval 60`), plus 24/7 Pi 5 `systemd` daemon |
+| **Verification** | **614 Unit + 201 E2E Tests** | Full Python `unittest` suite, Node.js `workbench.js` DOM harness, and 4-tier opaque-box E2E suite |
 
 ---
 
@@ -51,7 +51,7 @@ flowchart TD
 
     subgraph S3["3. Pluggable Strategy & Screener Layer"]
         LSCR["LayaScreener / TechnicalFallbackScreener\nSession-Active Filtering & Decision Funnel"]
-        REG["StrategyRegistry\nACTIVE_STRATEGY = 'ml_alpha' (default) or 'vwap'"]
+        REG["StrategyRegistry\nACTIVE_STRATEGY = 'pullback' (default), 'ml_alpha', or 'vwap'"]
         LSCR --> REG
         REG --> ML_GATE{"ml_alpha ONNX Gate\nvol_drag <= 0.05, p >= 0.58, edge >= 0.15\nor vwap Trend Breakout?"}
         ML_GATE -->|Rejected / Single-Stock Short| CASH_DEF["Cash Defense (NEUTRAL)"]
@@ -74,11 +74,11 @@ flowchart TD
         MON -->|"16:20 London"| ASYM_EXIT["Asymmetric Session Close\nFlatten Shorts & Unprotected/Day-4 Longs"]
     end
 
-    subgraph TELEMETRY["Control Workbench & Static GitHub Pages"]
-        MON --> ATOMIC_STATE[("active_trades.json, trades.jsonl, notifications.jsonl")]
-        MON --> DASH_SERVER["Embedded HTTP Server (:8080 CI / :8888 default)"]
+    subgraph TELEMETRY["Control Workbench & Cloudflare Tunnel"]
+        MON --> ATOMIC_STATE[("active_trades.json, trades.jsonl, notifications.jsonl, data/daily_cb_state.json")]
+        MON --> DASH_SERVER["Embedded HTTP Server (0.0.0.0:8080 CI / :8888 default)"]
         DASH_SERVER --> SSE_LIVE["SSE /stream (10s Heartbeat) + ConfigBus Epochs"]
-        DASH_SERVER -->|"scripts/publish_gh_pages.py --watch (360s)"| PAGES["origin/gh-pages\nindex.html, data.json, .nojekyll"]
+        DASH_SERVER -->|"cloudflared HTTP/2 (or localhost.run fallback)"| TUNNEL["Live HTTPS Dashboard URL\nRun Summary + Telegram / Discord"]
     end
 ```
 
@@ -155,15 +155,15 @@ flowchart TD
 
 ---
 
-### 3.6 Control Workbench, ConfigBus & Static GitHub Pages
+### 3.6 Control Workbench, ConfigBus & Cloudflare Tunnel Ingress
 
 * **`trading_system/config_schema.py` & `trading_system/config_bus.py`**:
   * Exposes **79** schema-validated keys across **8 groups** (`strategy`, `screener`, `risk`, `exit_tsl`, `session`, `leverage`, `providers`, `runtime`), **`5`** `ML_ALPHA_DYNAMIC_SCHEMAS`, and **3 built-in profiles** (`balanced`, `conservative`, `momentum_strict`).
   * Precedence: `Settings` defaults `< .env < os.environ < data/config_overrides.json`, persisted atomically with compare-and-swap `config_epoch_id` history (`data/config_epochs.jsonl`, cap 500).
   * Runtime changes classify as `hot_reload` or `restart_required` (e.g., `ACTIVE_STRATEGY`, `ML_MODEL_PATH`). `abort_stale_scan` aborts in-flight scans when an epoch commits mid-cycle.
 * **`trading_system/dashboard/server.py`, `auth.py`, `assets/workbench.js`**:
-  * **Local / Pi Interactive Mode**: HTTP server (`8888` default, `8080` in CI/Pi) with CSP headers, fail-closed bearer token auth (`DASHBOARD_AUTH_TOKEN -> PANIC_FLATTEN_TOKEN -> data/.dashboard_token`), SSE live streams (`/stream`, `/api/stream`, `/events` with 10s heartbeat & 32-subscriber cap), `GET /api/data` / `/api/config` / `/api/schema/config`, and authenticated `POST` mutation endpoints (`/api/config/preview`, `/api/config`, `/api/params`, `/api/positions/*/re-epoch`, `/api/panic`, `/api/resume`).
-  * **GitHub Pages Read-Only Mode (`scripts/publish_gh_pages.py`)**: During GitHub Actions sessions, the orchestrator binds strictly to `127.0.0.1:8080`, while `publish_gh_pages.py --watch` queries `/api/data` every 360 seconds (plus `--once` at session close), runs `export_static_github_pages_site()` (`controller_attached=False`, `static_host=True`), and pushes `index.html`, `data.json`, and `.nojekyll` to `origin/gh-pages`. The browser client polls `./data.json` every 60s.
+  * **Interactive Mode (Local, Pi, & Cloud Tunnel)**: HTTP server (`8888` default, `0.0.0.0:8080` in CI) with CSP headers, fail-closed bearer token auth (`DASHBOARD_AUTH_TOKEN -> PANIC_FLATTEN_TOKEN -> data/.dashboard_token`), SSE live streams (`/stream`, `/api/stream`, `/events` with 10s heartbeat & 32-subscriber cap), `GET /api/data` / `/api/config` / `/api/schema/config`, and authenticated `POST` mutation endpoints (`/api/config/preview`, `/api/config`, `/api/params`, `/api/positions/*/re-epoch`, `/api/panic`, `/api/resume`).
+  * **GitHub Actions 3-Tier Cloudflare Tunnel**: Each workflow run installs `cloudflared`, connects via Tier 1 Named Tunnel (`CLOUDFLARE_TUNNEL_TOKEN` + `CLOUDFLARE_TUNNEL_URL`), Tier 2 Quick Tunnel (`--protocol http2` -> `https://*.trycloudflare.com`), or Tier 3 `localhost.run` SSH fallback (`https://*.lhr.life`), configures `DASHBOARD_ALLOWED_HOSTS`, publishes the URL in Run Summary + Telegram/Discord, and keeps session tokens off public Run Summaries.
 
 ---
 
@@ -172,7 +172,7 @@ flowchart TD
 1. **Automated Cloud Split Sessions (`cloudflare-cron/` + `.github/workflows/market_runner.yml`)**:
    * Cloudflare Worker executes at `07:55` and `12:25 Europe/London` (Mon-Fri, automatic GMT/BST DST filter) and dispatches `market_runner.yml` on `main`.
    * Morning run cuts off at `12:20 Europe/London`; afternoon run cuts off at `16:35 Europe/London` (355-minute job limit).
-   * Syncs `active_trades.json`, `trades.jsonl`, and `notifications.jsonl` to `main` (up to 3 fetch/reset retries) and publishes `gh-pages` snapshots to **[https://shahpratik1.github.io/leveraged-etp-engine/](https://shahpratik1.github.io/leveraged-etp-engine/)**.
+   * Syncs `active_trades.json`, `trades.jsonl`, `notifications.jsonl`, and `data/daily_cb_state.json` to `main` (up to 3 fetch/reset retries) and publishes the live Cloudflare Tunnel URL in the Workflow Run Summary and Telegram/Discord alerts.
 2. **24/7 Raspberry Pi 5 Linux Daemon (`scripts/deploy_to_pi.sh` + `scripts/trading-bot.service`)**:
    * Deploys via `rsync` to a configured Raspberry Pi host (`$PI_USER@$PI_HOST`, default `~/leveraged-etp-engine`), preserves runtime `.json`/`.jsonl`/`.env`/`data/` state, and runs `--interval 5 --monitor-interval 10 --dashboard-port 8080 --dashboard-host ::` under `systemd`.
 3. **Cloud Strategy Diagnostics & Local CLI (`.github/workflows/strategy_diagnostics.yml`, `scripts/diagnose_strategy.py`)**:
