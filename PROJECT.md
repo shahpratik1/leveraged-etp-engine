@@ -89,5 +89,5 @@ The Trading 212 algorithmic system is an autonomous quantitative trading engine 
 - `trading_system/dashboard/`: `server.py`, `auth.py`, `assets/workbench.js`, `assets/styles.css`.
 - `trading_system/orchestrator.py`: 5-step execution loop, pre-flight reconciliation, `5m` + `1d` ingestion, read-model streaming.
 - `scripts/`: `diagnose_strategy.py`, `train_ml_alpha.py`, `validate_t212_tickers.py`, `deploy_to_pi.sh`, `fetch_live_state.sh`, `setup_pi.sh`, `trading-bot.service`, `backtest.py`.
-- `cloudflare-cron/` & `.github/`: `cloudflare-cron/src/index.js`, `wrangler.json` (root & nested), `.github/workflows/market_runner.yml`, `.github/workflows/strategy_diagnostics.yml`, `.github/dependabot.yml`.
+- `cloudflare-cron/` & `.github/`: `cloudflare-cron/src/index.js`, `wrangler.json` (root & nested), `.github/workflows/market_runner.yml`, `.github/workflows/strategy_diagnostics.yml`.
 - `tests/`: 46 unit/integration modules (`tests/test_*.py`, `614` tests including Node workbench DOM suite) + `tests/e2e/` (`201` opaque-box tests).
