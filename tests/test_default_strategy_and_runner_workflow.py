@@ -151,6 +151,11 @@ class TestMarketRunnerWorkflowFixes(unittest.TestCase):
 
         self.assertIn("default: 'pullback'", sd_text)
         self.assertIn("- 'pullback'", sd_text)
+        self.assertIn("- cron: '58 6,7 * * 1-5'", mr_text)
+        self.assertIn("- cron: '28 11,12 * * 1-5'", mr_text)
+        self.assertIn("actions: read", mr_text)
+        self.assertIn("Skipping off-window morning backup trigger", mr_text)
+        self.assertIn("Skipping off-window afternoon backup trigger", mr_text)
 
         if importlib.util.find_spec("yaml") is not None:
             import yaml
